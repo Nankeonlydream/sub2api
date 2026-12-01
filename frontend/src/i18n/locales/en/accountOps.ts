@@ -1,4 +1,6 @@
 export default {
+  "accountBalanceNotification": "Request balance error notifications",
+  "accountBalanceNotificationHint": "Controls email and robot alerts for insufficient-balance request errors from this account. Balance thresholds are configured separately; the global switch must also be enabled.",
   "providerBalanceSource": "Provider wallet balance",
   "providerRefreshDisabled": "Scheduled provider refresh is off. Configure it in channel operations.",
   "manageProviderBalance": "View / refresh provider balance",
@@ -44,8 +46,8 @@ export default {
   "cooldown": "Repeat notification interval",
   "minutes": "minutes",
   "cooldownHint": "Coalesce the same account and category during this interval. Retry failed channels while skipping successful ones.",
-  "smtpReady": "SMTP configured",
-  "smtpMissing": "SMTP is not configured",
+  "smtpReady": "Email provider configured",
+  "smtpMissing": "Email provider is not configured",
   "mailSettings": "Email settings",
   "unsaved": "Unsaved changes",
   "savedState": "Settings synchronized",

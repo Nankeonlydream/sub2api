@@ -187,6 +187,21 @@ type OpsRecoveryFailure struct {
 	Protocol       string
 	Phase          string
 	RequestWritten *bool // nil means no proof of whether the generation was sent
+	Controls       *OpsRecoveryControls
+}
+
+// OpsRecoveryControls contains value-free comparison outcomes for the final
+// encrypted-history wire check. It must never contain field values or hashes.
+type OpsRecoveryControls struct {
+	Observation               string `json:"observation"`
+	Snapshot                  string `json:"snapshot"`
+	Tools                     string `json:"tools"`
+	ToolChoice                string `json:"tool_choice"`
+	ParallelToolCalls         string `json:"parallel_tool_calls"`
+	Instructions              string `json:"instructions"`
+	DigestChanged             bool   `json:"digest_changed"`
+	PreviousResponseIDPresent bool   `json:"previous_response_id_present"`
+	ConversationPresent       bool   `json:"conversation_present"`
 }
 
 // OpsUpstreamWSFailure is set at the native upstream socket boundary, never
@@ -546,6 +561,12 @@ type OpsUpstreamErrorEvent struct {
 	Message string `json:"message,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 
+	// ReportedHeaders are the request headers this attempt sent upstream that
+	// were produced by header-override variables ({{user_id}} etc.), keyed by
+	// lowercase header name. Only variable-driven headers are captured: static
+	// override values may hold relay secrets and must never be logged here.
+	ReportedHeaders map[string]string `json:"reported_headers,omitempty"`
+
 	// SkipMonitoring is request-local rule state. It is intentionally excluded
 	// from persisted attempt JSON. The logger consults it only when this event is
 	// the final client-visible failure; recovered attempts remain provider-health
@@ -604,6 +625,9 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 			ev.Detail = ev.Message
 			ev.UpstreamResponseBody = ev.Message
 		}
+	}
+	if ev.ReportedHeaders == nil && c.Request != nil {
+		ev.ReportedHeaders = headerOverrideReportedHeaders(c.Request.Context(), ev.AccountID)
 	}
 
 	var existing []*OpsUpstreamErrorEvent

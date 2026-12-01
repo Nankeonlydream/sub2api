@@ -276,13 +276,17 @@ func markOpenAIWSClientVisibleFailure(c *gin.Context, eventType string, payload 
 	if message == "" {
 		message = "upstream websocket request failed"
 	}
+	requestScoped := IsUpstreamContextRejection(status, payload)
+	if requestScoped {
+		status, errType, code = http.StatusBadRequest, "invalid_request_error", "context_length_exceeded"
+	}
 	var origin *OpsUpstreamWSFailure
 	if len(upstream) > 0 {
 		origin = upstream[0]
 	}
 	MarkOpsStreamErrorValue(c, OpsStreamError{
 		ErrType: errType, Code: code, Message: message, IntendedStatus: status,
-		CountTowardsSLA: true, UpstreamWSFailure: origin,
+		CountTowardsSLA: !requestScoped, RequestScoped: requestScoped, UpstreamWSFailure: origin,
 	})
 }
 
@@ -299,6 +303,9 @@ func openAIWSPayloadTransientStatus(payload []byte) int {
 	}
 	if status == 0 {
 		status = int(gjson.GetBytes(payload, "error.status").Int())
+	}
+	if IsUpstreamContextRejection(status, payload) {
+		return 0
 	}
 	if shouldCooldownOpenAITransientUpstreamError(status, payload) {
 		return status
@@ -378,6 +385,9 @@ func (s *OpenAIGatewayService) handleOpenAIWSErrorEventTransientFailure(ctx cont
 	if eventType != "error" {
 		return false
 	}
+	if IsUpstreamContextRejection(openAIStreamFailureStatus(payload, extractOpenAISSEErrorMessage(payload)), payload) {
+		return false
+	}
 	if openAIWSModelFailureStatus(account, payload) != 0 {
 		return s.handleOpenAIWSModelFailure(ctx, account, canonicalModel, payload)
 	}
@@ -399,6 +409,9 @@ func (s *OpenAIGatewayService) handleOpenAIWSErrorEventTransientFailure(ctx cont
 func (s *OpenAIGatewayService) handleOpenAIWSFailureAccountSideEffects(ctx context.Context, account *Account, canonicalModel string, headers http.Header, payload []byte) bool {
 	message := extractOpenAISSEErrorMessage(payload)
 	status := openAIStreamFailureStatus(payload, message)
+	if IsUpstreamContextRejection(status, payload) {
+		return false
+	}
 	if openAIWSModelFailureStatus(account, payload) != 0 {
 		return s.handleOpenAIWSModelFailure(ctx, account, canonicalModel, payload)
 	}
@@ -541,8 +554,14 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 	if s == nil {
 		return nil, nil
 	}
+	if err := s.checkPrimaryOnlyPreviousResponseOwner(ctx, groupID, previousResponseID); err != nil {
+		return nil, err
+	}
 	accountID, account, responseID, store := s.resolveAccountByPreviousResponseIDForCapability(ctx, groupID, previousResponseID, requestedModel, excludedIDs, requiredCapability, requireCompact)
 	if accountID <= 0 || account == nil || store == nil {
+		if _, restricted := primaryOnlyGroupFromContext(ctx); restricted && strings.TrimSpace(previousResponseID) != "" {
+			return nil, denyOpenAITurn("group_membership_changed")
+		}
 		return nil, nil
 	}
 
@@ -621,8 +640,16 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	}
 
 	account, err := s.getSchedulableAccount(ctx, accountID)
-	if err != nil || account == nil {
-		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+	if err != nil {
+		return 0, nil, "", nil
+	}
+	if account == nil {
+		if _, restricted := primaryOnlyGroupFromContext(ctx); !restricted {
+			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		}
+		return 0, nil, "", nil
+	}
+	if _, restricted := primaryOnlyGroupFromContext(ctx); restricted && !s.openAIAccountMatchesRequestGroup(ctx, account, groupID) {
 		return 0, nil, "", nil
 	}
 	// OAuth/SetupToken continuation state lives on the WSv2 session and cannot
@@ -633,7 +660,9 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		return 0, nil, "", nil
 	}
 	if shouldClearStickySession(account, requestedModel) || !account.IsOpenAI() || !account.IsSchedulable() {
-		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		if _, restricted := primaryOnlyGroupFromContext(ctx); !restricted {
+			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		}
 		return 0, nil, "", nil
 	}
 	if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
@@ -659,9 +688,21 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	if vetoed, _ := openAIProfitControlVetoReason(ctx, account); vetoed {
 		return 0, nil, "", nil
 	}
-	if s.schedulerSnapshot != nil && s.accountRepo != nil {
-		latest, latestErr := s.accountRepo.GetByID(ctx, account.ID)
-		if latestErr != nil || latest == nil {
+	if s.schedulerSnapshot != nil && (s.accountRepo != nil || s.schedulerSnapshot.localSnapshotReader != nil) {
+		var latest *Account
+		var latestErr error
+		switch {
+		case account.gatewayProtocolSource != nil:
+			latest, latestErr = s.openAIGatewaySelectionView(ctx, account)
+		case s.schedulerSnapshot.localSnapshotReader != nil:
+			latest, latestErr = s.schedulerSnapshot.GetAccount(ctx, account.ID)
+		default:
+			latest, latestErr = s.accountRepo.GetByID(ctx, account.ID)
+		}
+		if latestErr != nil {
+			return 0, nil, "", nil
+		}
+		if latest == nil {
 			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 			return 0, nil, "", nil
 		}
@@ -669,7 +710,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 			return 0, nil, "", nil
 		}
-		if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
+		if !s.openAIAccountMatchesRequestGroup(ctx, latest, groupID) {
 			return 0, nil, "", nil
 		}
 		if s.openAIGroupRequiresPrivacySet(ctx, groupID) && !latest.IsPrivacySet() {
@@ -872,6 +913,8 @@ func openAIWSErrorHTTPStatusFromRaw(codeRaw, errTypeRaw string) int {
 		return http.StatusForbidden
 	case isOpenAIWSRateLimitError(codeRaw, errTypeRaw, ""):
 		return http.StatusTooManyRequests
+	case code == "context_length_exceeded", code == "context_too_large":
+		return http.StatusBadRequest
 	default:
 		return http.StatusBadGateway
 	}

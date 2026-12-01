@@ -203,7 +203,7 @@ func (s *OpenAIGatewayService) AcceptNativeVideoSettlement(ctx context.Context, 
 	task.TaskID = strings.TrimSpace(taskID)
 	pending.BillOnContent, pending.DurableRelay, pending.MiniMaxH3BaseCost = false, false, nil
 	pending.CreatedAt = firstNonEmpty(pending.CreatedAt, intent.Pending.CreatedAt)
-	task.Pending = normalizeGrokVideoPendingBilling(pending)
+	task.Pending = normalizeGrokVideoPendingBilling(task.TaskID, pending)
 	if err := task.Validate(); err != nil {
 		return err
 	}

@@ -169,20 +169,12 @@ func (s *GatewayService) startClaudeHeaderWaitKeepalive(c *gin.Context, stream b
 
 func startClaudeHeaderWaitKeepaliveInterval(c *gin.Context, interval time.Duration) func() {
 	stop := startOpenAISSEKeepalive(c, interval)
-	value, _ := c.Get(openAICompactSSEKeepaliveKey)
-	k, _ := value.(*openAICompactSSEKeepalive)
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			stop()
-			if k == nil {
-				return
-			}
-			// Stop 已获取 k.mu：所有心跳写入 happens-before 此处。
-			k.mu.Lock()
-			n := k.bytes
-			k.mu.Unlock()
-			recordOpenAIStreamKeepaliveBytes(c, n)
+			// 心跳字节已记入请求级 accounting（OpenAICompactKeepaliveAdjustedWrittenSize
+			// 会扣除），这里不再重复记录，只解除对已停止心跳器的引用。
 			c.Set(openAICompactSSEKeepaliveKey, nil)
 		})
 	}
