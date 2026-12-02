@@ -23,22 +23,32 @@ NEW = server.REPOSITORY + '@sha256:' + 'b' * 64
 
 class UpgradeTests(unittest.TestCase):
     def test_current_catbee_node_uses_only_registered_compose_project(self):
-        host = server.CATBEE_PRODUCTION_HOST
-        with patch.object(server.socket, 'gethostname', return_value=host):
-            production = load('server')
-        self.assertIn(host, production.HOSTS)
-        self.assertEqual(production.APP_SERVICE, 'app')
-        self.assertEqual(production.COMPOSE, ['docker', 'compose', '-p', 'catbee-production',
-                                             '-f', '/root/catbee-production/compose.json'])
-        labels = {'com.docker.compose.project': 'catbee-production',
-                  'com.docker.compose.service': 'app',
-                  'com.docker.compose.project.working_dir': str(production.DEPLOY),
-                  'com.docker.compose.project.config_files': str(production.OVERRIDE)}
-        production.validate_production_project({'Config': {'Labels': labels}})
-        for label in labels:
-            wrong = dict(labels, **{label: 'wrong'})
-            with self.subTest(label=label), self.assertRaisesRegex(RuntimeError, 'registered production'):
-                production.validate_production_project({'Config': {'Labels': wrong}})
+        for host in sorted(server.CATBEE_PRODUCTION_HOSTS):
+            with self.subTest(host=host), patch.object(server.socket, 'gethostname', return_value=host):
+                production = load('server')
+            self.assertIn(host, production.HOSTS)
+            self.assertEqual(production.HOSTS[host], 'catbee-production')
+            self.assertEqual(production.APP_SERVICE, 'app')
+            self.assertEqual(production.COMPOSE, ['docker', 'compose', '-p', 'catbee-production',
+                                                 '-f', '/root/catbee-production/compose.json'])
+            labels = {'com.docker.compose.project': 'catbee-production',
+                      'com.docker.compose.service': 'app',
+                      'com.docker.compose.project.working_dir': str(production.DEPLOY),
+                      'com.docker.compose.project.config_files': str(production.OVERRIDE)}
+            production.validate_production_project({'Config': {'Labels': labels}})
+            for label in labels:
+                wrong = dict(labels, **{label: 'wrong'})
+                with self.subTest(label=label), self.assertRaisesRegex(RuntimeError, 'registered production'):
+                    production.validate_production_project({'Config': {'Labels': wrong}})
+
+    def test_unregistered_host_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, 'Wrong host'):
+            with patch.object(server.socket, 'gethostname', return_value='not-registered'), \
+                    patch.object(server.subprocess, 'check_output'), \
+                    patch.object(server, 'inspect', return_value={'Config': {}}), \
+                    patch.object(server.os, 'geteuid', return_value=0), \
+                    patch.object(server.sys, 'argv', ['server.py', '--status']):
+                server.main()
 
     def test_json_replacement_changes_only_application_image(self):
         with patch.object(server.socket, 'gethostname', return_value=server.CATBEE_PRODUCTION_HOST):

@@ -17,14 +17,17 @@ LEFT_HOST = 'iZrj9eby63lh2zp7dbipn8Z'
 NEW_HOST = 'iZrj97sgqumwizgptmhvzaZ'
 CONSOLIDATED_HOST = 'iZrj98y2r2rfswybuc7r9bZ'
 CATBEE_PRODUCTION_HOST = 'ser109767888688'
+NEW_PRODUCTION_HOST = '371958.214681.sys.ipv4.io'
+CATBEE_PRODUCTION_HOSTS = {CATBEE_PRODUCTION_HOST, NEW_PRODUCTION_HOST}
 HOSTS = {HOST: 'right', LEFT_HOST: 'left', NEW_HOST: 'catbee-app',
-         CONSOLIDATED_HOST: 'catbee-app-db', CATBEE_PRODUCTION_HOST: 'catbee-production'}
+         CONSOLIDATED_HOST: 'catbee-app-db',
+         **{name: 'catbee-production' for name in CATBEE_PRODUCTION_HOSTS}}
 LEFT_LEGACY_IMAGE = 'ghcr.io/ranxi2001/sub2api@sha256:67d3167a638bab1f466384f9db187873e983d776a6a8e741ae6bc2402867e83a'
 LEFT_OFFICIAL_IMAGE = 'ghcr.io/wei-shaw/sub2api@sha256:44b59fc74b0b582750ef5f38146782db177767ef9d3f34351f1c75c157b1bb88'
 REPOSITORY = 'ghcr.io/nankeonlydream/sub2api'
 RELEASES = Path('/root/sub2api-creator-release')
 HOSTNAME = socket.gethostname()
-if HOSTNAME == CATBEE_PRODUCTION_HOST:
+if HOSTNAME in CATBEE_PRODUCTION_HOSTS:
     DEPLOY = Path('/root/catbee-production')
     OVERRIDE = DEPLOY / 'compose.json'
     APP_SERVICE = 'app'
@@ -229,7 +232,7 @@ def main():
     with open(RELEASES / 'creator-upgrade.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         old = inspect('sub2api')
-        if host == CATBEE_PRODUCTION_HOST:
+        if host in CATBEE_PRODUCTION_HOSTS:
             validate_production_project(old)
         if args.status:
             log(json.dumps({'node': HOSTS[host], 'hostname': host, 'image': old['Config']['Image'],
@@ -257,7 +260,7 @@ def main():
         validate_metadata(metadata, image)
         version = run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/app/sub2api', pinned, '-version'])
         require(metadata['version'] in version and metadata['revision'] in version, 'Binary metadata mismatch')
-        replace = replace_json_image if host == CATBEE_PRODUCTION_HOST else replace_image
+        replace = replace_json_image if host in CATBEE_PRODUCTION_HOSTS else replace_image
         replacement = replace(original, old['Config']['Image'], pinned)
         before = migrations()
         validate_migration_compatibility(before, metadata['migrations'])
@@ -286,7 +289,7 @@ def main():
             return
         root = RELEASES / (metadata['version'] + '-' + time.strftime('%Y%m%dT%H%M%S') + '-' + str(os.getpid()))
         root.mkdir()
-        before_name = 'compose.before.json' if host == CATBEE_PRODUCTION_HOST else 'docker-compose.creator.before.yml'
+        before_name = 'compose.before.json' if host in CATBEE_PRODUCTION_HOSTS else 'docker-compose.creator.before.yml'
         (root / before_name).write_text(original)
         (root / 'release.json').write_text(json.dumps(metadata, indent=2) + '\n')
         require(inspect('sub2api')['Id'] == old['Id'] and OVERRIDE.read_text() == original,
