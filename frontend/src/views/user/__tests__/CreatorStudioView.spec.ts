@@ -314,7 +314,9 @@ describe('CreatorStudioView', () => {
     listModels.mockResolvedValue([{ id: 'gpt-image-2' }])
     const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
     await flushPromises()
-    expect(wrapper.get('.image-cost-total strong').text()).toBe('$0.04–$0.16')
+    // The panel opens on a concrete 1K square, so the quote is that tier's price.
+    expect(wrapper.get('#creator-output-size').text()).toContain('1K · 1024×1024')
+    expect(wrapper.get('.image-cost-total strong').text()).toBe('$0.04')
     await wrapper.get('#creator-output-size').trigger('click')
     const dialog = wrapper.findComponent(BaseDialog)
     await dialog.findAll('.image-size-mode-tabs button').find(button => button.text() === '按比例')!.trigger('click')
@@ -1155,6 +1157,58 @@ describe('CreatorStudioView', () => {
     expect(saved?.outputs).toHaveLength(3)
     expect(wrapper.findAll('.history-item-hitbox')).toHaveLength(1)
     expect(showSuccess).not.toHaveBeenCalledWith('作品生成完成')
+  })
+
+  it('names only the redrawn images in the history line instead of a full batch', async () => {
+    const work = {
+      id: 'redraw-two-of-four', type: 'image', status: 'completed', prompt: '原作品提示词',
+      model: 'gpt-image-2', provider: 'Image2 生图', groupName: image2Group.name,
+      groupId: image2Group.id, apiKeyId: image2Key.id, imageCapability: 'image2',
+      createdAt: 1, updatedAt: 2, outputCount: 4,
+      outputs: ['data:image/png;base64,QQ==', 'data:image/png;base64,Qg==', 'data:image/png;base64,Qw==', 'data:image/png;base64,RA=='],
+      imageOutputIndexes: [0, 1, 2, 3], aspectRatio: '1:1', resolution: '1K',
+      outputSize: '1024x1024', imageSizeMode: 'ratio', quality: 'auto', outputFormat: 'png',
+    }
+    listGroups.mockResolvedValue([image2Group])
+    listKeys.mockResolvedValue({ items: [image2Key], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: work.model }])
+    listHistory.mockResolvedValue([work])
+    const finishers: Array<{ resolve: (result: unknown) => void; reject: (error: unknown) => void }> = []
+    generateImage.mockImplementation(() => new Promise((resolve, reject) => { finishers.push({ resolve, reject }) }))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    onTestFinished(() => wrapper.unmount())
+    await flushPromises()
+    await wrapper.get('.history-item-hitbox').trigger('click')
+    await flushPromises()
+
+    // Two of the four images are redrawn; the line names them instead of claiming four are drawing.
+    await wrapper.get('[data-result-index="0"] .result-redraw-action').trigger('click')
+    await vi.waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1))
+    await flushPromises()
+    expect(wrapper.get('.history-item.generating .history-progress').text()).toBe('正在重新生成第 1 张图片')
+    // The pill counts the slots still showing their finished image.
+    expect(wrapper.get('.result-heading .result-count-pill').text()).toBe('3 / 4 张')
+
+    await wrapper.get('[data-result-index="1"] .result-redraw-action').trigger('click')
+    await vi.waitFor(() => expect(generateImage).toHaveBeenCalledTimes(2))
+    await flushPromises()
+    const progress = wrapper.get('.history-item.generating .history-progress').text()
+    expect(progress).toBe('正在重新生成第 1、2 张图片')
+    expect(progress).not.toContain('正在同时生成 4 张图片')
+    // The heading stays short; the count pill already carries how many are done.
+    expect(wrapper.get('.result-heading h2').text()).toBe('正在生成')
+
+    // A finished redraw drops out of the line while the other one keeps drawing.
+    finishers[0].resolve({ data: [{ url: 'data:image/png;base64,RQ==' }] })
+    await flushPromises()
+    expect(wrapper.get('.history-item.generating .history-progress').text()).toBe('正在重新生成第 2 张图片')
+
+    finishers[1].resolve({ data: [{ url: 'data:image/png;base64,Rg==' }] })
+    await flushPromises()
+    expect(wrapper.find('.history-item.generating').exists()).toBe(false)
+    expect(wrapper.findAll('.result-card').map(card => card.get('img').attributes('src'))).toEqual([
+      'data:image/png;base64,RQ==', 'data:image/png;base64,Rg==', 'data:image/png;base64,Qw==', 'data:image/png;base64,RA==',
+    ])
   })
 
   it('redraws a single failed image inside the same work', async () => {
@@ -2045,7 +2099,7 @@ describe('CreatorStudioView', () => {
     const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
     try {
       await flushPromises()
-      expect(wrapper.get('#creator-output-size').text()).toContain('自动')
+      expect(wrapper.get('#creator-output-size').text()).toContain('1K · 1024×1024')
       const input = wrapper.get<HTMLInputElement>('input[type="file"]')
       const upload = async (name: string) => {
         Object.defineProperty(input.element, 'files', { configurable: true, value: [new File([name], `${name}.png`, { type: 'image/png' })] })
@@ -2053,9 +2107,9 @@ describe('CreatorStudioView', () => {
         await flushPromises()
       }
 
-      // 4:1 is beyond GPT Image's 3:1 limit, so the size stays automatic.
+      // 4:1 is beyond GPT Image's 3:1 limit, so the size snaps to the widest preset ratio.
       await upload('banner')
-      expect(wrapper.get('#creator-output-size').text()).toContain('自动')
+      expect(wrapper.get('#creator-output-size').text()).toContain('1K · 1024×688')
       await wrapper.get('.reference-item button').trigger('click')
       await flushPromises()
 
@@ -2070,6 +2124,48 @@ describe('CreatorStudioView', () => {
       await upload('tall')
       expect(wrapper.findAll('.reference-item')).toHaveLength(2)
       expect(wrapper.get('#creator-output-size').text()).toContain('4K · 跟随原图')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('follows the first reference image format and falls back to PNG once it is removed', async () => {
+    listGroups.mockResolvedValue([image2Group])
+    listKeys.mockResolvedValue({ items: [image2Key], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'gpt-image-2' }])
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 1024, height: 1024, close: vi.fn() })))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    try {
+      await flushPromises()
+      const format = () => wrapper.get<HTMLSelectElement>('#creator-format').element.value
+      expect(format()).toBe('png')
+      const input = wrapper.get<HTMLInputElement>('input[type="file"]')
+      const upload = async (name: string, type: string) => {
+        Object.defineProperty(input.element, 'files', { configurable: true, value: [new File([name], name, { type })] })
+        await input.trigger('change')
+        await flushPromises()
+      }
+
+      await upload('shot.webp', 'image/webp')
+      expect(format()).toBe('webp')
+      // Removing the only reference drops the follow and returns to the PNG default.
+      await wrapper.get('.reference-item button').trigger('click')
+      await flushPromises()
+      expect(format()).toBe('png')
+
+      await upload('photo.jpg', 'image/jpeg')
+      expect(format()).toBe('jpeg')
+      // The first reference owns the format, just like the size.
+      await upload('flat.png', 'image/png')
+      expect(format()).toBe('jpeg')
+      await wrapper.get('.reference-item button').trigger('click')
+      await flushPromises()
+      await wrapper.get('.reference-item button').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.reference-item').exists()).toBe(false)
+      await upload('flat.png', 'image/png')
+      expect(format()).toBe('png')
     } finally {
       wrapper.unmount()
       vi.unstubAllGlobals()
@@ -4589,9 +4685,14 @@ describe('CreatorStudioView', () => {
     expect(wrapper.get('.complete-video-card').text()).toContain('所有镜头已按顺序合成')
     expect(wrapper.get('.complete-video-card header p:last-child').text()).toBe('2 个镜头已按时间顺序拼接，完整保留每段画面与声音，可直接预览或下载。')
     expect(wrapper.get<HTMLVideoElement>('.complete-video-media').attributes('src')).toBe('blob:complete-video')
-    // The card loads out of sight and only appears once its first frame is ready.
-    expect(wrapper.get('.complete-video-card').classes()).toContain('is-preparing')
-    expect(wrapper.get('.complete-video-card').attributes('aria-hidden')).toBe('true')
+    // The card takes its final layout right away; only the picture waits for its first frame,
+    // so switching works never pushes the shot materials down.
+    expect(wrapper.get('.complete-video-card').classes()).not.toContain('is-preparing')
+    expect(wrapper.get('.complete-video-card').attributes('aria-hidden')).toBeUndefined()
+    // The shots stay below the card in the same pass, not above it waiting for the card to arrive.
+    const sections = wrapper.findAll('.result-workspace section, .result-workspace .segment-heading')
+    expect(sections[0].classes()).toContain('complete-video-card')
+    expect(sections[1].classes()).toContain('segment-heading')
     const completeVideo = wrapper.get<HTMLVideoElement>('.complete-video-media')
     Object.defineProperties(completeVideo.element, {
       videoWidth: { configurable: true, value: 1280 },
@@ -6465,7 +6566,7 @@ describe('CreatorStudioView', () => {
     expect(media.attributes('style')).toContain('aspect-ratio: 3 / 2')
   })
 
-  it('uses automatic output size by default for an Image2 request', async () => {
+  it('starts an Image2 request from a concrete 1K square', async () => {
     listGroups.mockResolvedValue([image2Group])
     listKeys.mockResolvedValue({ items: [image2Key], total: 1, page: 1, page_size: 100, pages: 1 })
     listModels.mockResolvedValue([{ id: 'gpt-image-1' }, { id: 'gpt-image-1.5' }, { id: 'gpt-image-2' }])
@@ -6483,7 +6584,7 @@ describe('CreatorStudioView', () => {
     expect(modelSelect.findAll('option').map(option => option.attributes('value'))).not.toContain('gpt-image-2-4k')
     expect(wrapper.find('#creator-aspect').exists()).toBe(false)
     expect(wrapper.find('#creator-resolution').exists()).toBe(false)
-    expect(wrapper.get('#creator-output-size').text()).toContain('自动')
+    expect(wrapper.get('#creator-output-size').text()).toContain('1K · 1024×1024')
     await wrapper.get<HTMLTextAreaElement>('#creator-prompt').setValue('正方形产品照片')
     expect(wrapper.text()).not.toContain('透明背景')
     await wrapper.get('.generate-button').trigger('click')
@@ -6491,7 +6592,7 @@ describe('CreatorStudioView', () => {
 
     expect(generateImage).toHaveBeenCalledWith(image2Key.key, expect.objectContaining({
       model: 'gpt-image-2',
-      size: 'auto',
+      size: '1024x1024',
       protocol: 'openai',
       background: 'auto',
     }))

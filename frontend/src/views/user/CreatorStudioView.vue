@@ -381,13 +381,9 @@
             </template>
           </div>
 
-          <!-- The complete video only appears once it is composed and its first frame is decoded, so it shows up finished. -->
-          <section
-            v-if="showCompleteVideoCard(selectedWork)"
-            class="complete-video-card"
-            :class="{ 'is-preparing': isPreparingCompleteVideo(selectedWork) }"
-            :aria-hidden="isPreparingCompleteVideo(selectedWork) || undefined"
-          >
+          <!-- The complete video keeps its place from the first paint: the frame shows the same shimmer as the
+               shot cards until its first frame is decoded, so switching works never pushes the shots down. -->
+          <section v-if="showCompleteVideoCard(selectedWork)" class="complete-video-card">
             <header>
               <div>
                 <p class="eyebrow">完整成片</p>
@@ -402,8 +398,7 @@
                 :style="resultMediaStyle(selectedWork)"
                 media-class="complete-video-media"
                 :src="selectedWork.mergedOutput"
-                @ready="markCompleteVideoReady(selectedWork.mergedOutput)"
-                @error="markCompleteVideoReady(selectedWork.mergedOutput); handleVideoPlaybackError(selectedWork)"
+                @error="handleVideoPlaybackError(selectedWork)"
                 @loadedmetadata="handleVideoMetadata($event, selectedWork, 0, 'complete')"
               />
               <footer>
@@ -1928,7 +1923,9 @@ const prompt = ref('')
 const referenceImages = ref<ReferenceImage[]>([])
 const aspectRatio = ref('1:1')
 const imageResolution = ref('1K')
-const imageSizeMode = ref<ImageSizeMode>('auto')
+// Open on a concrete 1K square instead of "auto": a reference image then replaces
+// it with the original's own size (see adaptImageSizeToReference).
+const imageSizeMode = ref<ImageSizeMode>('ratio')
 const imageCustomWidth = ref(1024)
 const imageCustomHeight = ref(1024)
 const imageSizeDialogOpen = ref(false)
@@ -2151,7 +2148,7 @@ const headingProgress = computed(() => {
   const work = selectedWork.value
   const total = resultEntries.value.length
   // The count pill beside the title already shows how many images are done, so the title never repeats a count.
-  const drawing = !progress || progress.startsWith('正在同时生成') || progress.startsWith('正在生成第')
+  const drawing = !progress || progress.startsWith('正在同时生成') || progress.startsWith('正在生成第') || progress.startsWith('正在重新生成')
   // Every image is on screen and only saving is left: say so instead of "still generating".
   if (work && total > 1 && work.outputs.length >= total && drawing) return '正在保存'
   if (drawing) return '正在生成'
@@ -2174,8 +2171,6 @@ const videoHistoryFeedback = ref<{ workId: string; tone: 'pending' | 'error'; me
 const loadingVideoWorkId = ref('')
 const composingWorkId = ref('')
 const manualComposeWorkId = ref('')
-// Complete videos whose first frame has loaded; their card can be shown without a loading state.
-const readyCompleteVideos = ref(new Set<string>())
 const previewUrl = ref('')
 const previewOutputs = computed(() => selectedWork.value?.outputs ?? [])
 const previewIndex = computed(() => previewOutputs.value.indexOf(previewUrl.value))
@@ -3496,8 +3491,11 @@ async function addReferenceFiles(files: File[]) {
       .map(file => ({ file, url: URL.createObjectURL(file) }))
     targetReferences.push(...accepted)
     if (validFiles.length > remaining) appStore.showError(`已保留前 ${targetMaximum} 张有效参考图`)
-    // Reusing a work restores that work's size, so only fresh uploads follow the reference shape.
-    if (firstReference && accepted.length && !referencingOutputKey.value) await adaptImageSizeToReference(accepted[0].file)
+    // Reusing a work restores that work's size and format, so only fresh uploads follow the reference.
+    if (firstReference && accepted.length && !referencingOutputKey.value) {
+      adaptOutputFormatToReference(accepted[0].file)
+      await adaptImageSizeToReference(accepted[0].file)
+    }
     return
   }
 
@@ -3552,6 +3550,15 @@ async function decodeReferenceDimensions(file: File) {
   } catch {
     return null
   }
+}
+
+// A WebP reference keeps producing WebP and a PNG reference PNG, so a re-edit stays
+// in the original's format. GIF was already flattened to PNG before this runs.
+function adaptOutputFormatToReference(file: File) {
+  if (imageCapability.value !== 'image2' || studioMode.value !== 'image') return
+  if (file.type === 'image/webp') outputFormat.value = 'webp'
+  else if (file.type === 'image/jpeg') outputFormat.value = 'jpeg'
+  else if (file.type === 'image/png') outputFormat.value = 'png'
 }
 
 // The first reference sets the output size. GPT Image (auto or ratio mode) follows the
@@ -3665,6 +3672,8 @@ watch(() => referenceImages.value[0]?.file, async file => {
 function removeReference(index: number) {
   const [removed] = activeReferenceImages.value.splice(index, 1)
   if (removed) URL.revokeObjectURL(removed.url)
+  // Without a reference the format follow no longer has a source; fall back to PNG.
+  if (!activeReferenceImages.value.length) outputFormat.value = 'png'
 }
 
 function clearReferenceImages() {
@@ -3677,6 +3686,8 @@ function clearReferenceImages() {
   new Set(allReferences.map(reference => reference.url)).forEach(url => URL.revokeObjectURL(url))
   referenceImages.value = []
   videoShots.value.forEach(shot => { shot.referenceImages = [] })
+  // Restoring a work or switching modes reapplies the format right after this.
+  outputFormat.value = 'png'
 }
 
 function sizeForImage() {
@@ -4201,6 +4212,35 @@ async function generateImageWork(work: CreatorHistoryItem, input: ImageGeneratio
   settleImageWork(work, input, await requestImageSlots(work, input, task))
 }
 
+// Slots of this work drawing again in place: a redraw of a finished image or a
+// retry of a failed one. A work that still draws fresh slots, or that redraws
+// every slot at once, keeps the batch line, whose total is true there.
+function redrawnImageSlots(work: CreatorHistoryItem, requestCount: number) {
+  const prefix = `${work.id}:`
+  const redrawn = [...regeneratingImageKeys]
+    .filter(key => key.startsWith(prefix))
+    .map(key => Number(key.slice(prefix.length)))
+    .filter(Number.isInteger)
+    .sort((left, right) => left - right)
+  if (!redrawn.length || redrawn.length >= requestCount) return []
+  const produced = new Set(work.outputs.map((_, index) => work.imageOutputIndexes?.[index] ?? index))
+  const failed = new Set(work.imageFailedIndexes || [])
+  const batchDrawing = Array.from({ length: requestCount }, (_, index) => index)
+    .some(index => !produced.has(index) && !failed.has(index) && !redrawn.includes(index))
+  return batchDrawing ? [] : redrawn
+}
+
+function redrawnImageProgress(slots: number[]) {
+  return `正在重新生成第 ${slots.map(index => index + 1).join('、')} 张图片`
+}
+
+// Keeps the shared line in step when a slot joins or leaves a redraw run.
+function refreshRedrawnImageProgress(work: CreatorHistoryItem, task: GenerationTask | undefined) {
+  if (!task) return
+  const redrawn = redrawnImageSlots(work, resultOutputCount(work))
+  if (redrawn.length) task.progress = redrawnImageProgress(redrawn)
+}
+
 // Requests the unsettled slots (or only onlyIndex) and returns the last request
 // failure; several calls may run on the same work at once.
 async function requestImageSlots(work: CreatorHistoryItem, input: ImageGenerationSnapshot, task: GenerationTask, onlyIndex?: number) {
@@ -4349,7 +4389,12 @@ async function requestImageSlots(work: CreatorHistoryItem, input: ImageGeneratio
   const showDrawingProgress = () => {
     const done = work.outputs.filter(output => output && !savingImageSources.has(output)).length
     const failed = task.failedCount ? `，${task.failedCount} 张失败` : ''
-    task.progress = requestCount > 1 ? `正在同时生成 ${requestCount} 张图片（已完成 ${done} 张${failed}）` : '正在调用图片模型'
+    // Redone slots are named one by one: "正在同时生成 4 张图片（已完成 2 张）"
+    // would claim four images are drawing while only the chosen ones are.
+    const redrawn = redrawnImageSlots(work, requestCount)
+    task.progress = redrawn.length
+      ? redrawnImageProgress(redrawn)
+      : requestCount > 1 ? `正在同时生成 ${requestCount} 张图片（已完成 ${done} 张${failed}）` : '正在调用图片模型'
   }
   if (requestsSingleImage && requestAttempts > 1) {
     // Single-image requests run all at once; each image is saved as soon as
@@ -4508,6 +4553,8 @@ function requestImageSlotAgain(work: CreatorHistoryItem, input: ImageGenerationS
   }).finally(() => {
     regeneratingImageKeys.delete(`${work.id}:${index}`)
     redrawnImageFallbacks.delete(`${work.id}:${index}`)
+    // The finished slot drops out of the line; the slots still drawing stay named.
+    refreshRedrawnImageProgress(work, task)
   })
 }
 
@@ -6334,8 +6381,6 @@ async function recomposeVideo(work: CreatorHistoryItem) {
     const blobs = await readVideoSegmentBlobs(work)
     work.videoBlobs = blobs
     await composeWorkVideo(work, blobs, true)
-    // The user is watching this card already; swap in the video without hiding it again.
-    markCompleteVideoReady(work.mergedOutput)
     work.updatedAt = Date.now()
     await persistWork(work)
     historyItems.value = historyItems.value.map(item => item.id === work.id ? cloneWork(work) : item)
@@ -6724,6 +6769,7 @@ async function regenerateImageOutputs(work: CreatorHistoryItem, imageIndexes: nu
     live.imageFailedIndexes = (live.imageFailedIndexes || []).filter(index => !joining.includes(index))
     running.task.failedCount = live.imageFailedIndexes.length
     live.updatedAt = Date.now()
+    refreshRedrawnImageProgress(live, running.task)
     joining.forEach(index => running.retry(index))
     // Show the slots drawing at once instead of waiting for the history write.
     applyHistoryUpdate(cloneWork(live))
@@ -6838,6 +6884,7 @@ async function redrawImageOutput(work: CreatorHistoryItem, imageIndex: number) {
     redrawnImageFallbacks.set(key, previous)
     regeneratingImageKeys.add(key)
     live.updatedAt = Date.now()
+    refreshRedrawnImageProgress(live, running.task)
     running.retry(imageIndex)
     applyHistoryUpdate(cloneWork(live))
     await persistWork(live)
@@ -7238,7 +7285,7 @@ async function resetSettings() {
     professionalVideo.value = false
     aspectRatio.value = studioMode.value === 'image' ? '1:1' : '16:9'
     imageResolution.value = '1K'
-    imageSizeMode.value = 'auto'
+    imageSizeMode.value = 'ratio'
     imageCustomWidth.value = 1024
     imageCustomHeight.value = 1024
     imageFollowReference.value = false
@@ -7395,30 +7442,6 @@ function showCompleteVideoCard(work: CreatorHistoryItem) {
   if (work.status === 'pending') return false
   return composingWorkId.value !== work.id || manualComposeWorkId.value === work.id
 }
-
-function isPreparingCompleteVideo(work: CreatorHistoryItem) {
-  return Boolean(work.mergedOutput) && !readyCompleteVideos.value.has(work.mergedOutput!)
-}
-
-function markCompleteVideoReady(src?: string) {
-  if (src) readyCompleteVideos.value.add(src)
-}
-
-// Some browsers never decode a hidden video's first frame; reveal it anyway after a short wait.
-const COMPLETE_VIDEO_REVEAL_FALLBACK_MS = 6000
-let completeVideoRevealTimer: ReturnType<typeof setTimeout> | undefined
-watch(() => selectedWork.value?.mergedOutput, src => {
-  if (completeVideoRevealTimer !== undefined) clearTimeout(completeVideoRevealTimer)
-  completeVideoRevealTimer = undefined
-  if (!src || readyCompleteVideos.value.has(src)) return
-  completeVideoRevealTimer = setTimeout(() => {
-    completeVideoRevealTimer = undefined
-    markCompleteVideoReady(src)
-  }, COMPLETE_VIDEO_REVEAL_FALLBACK_MS)
-})
-onBeforeUnmount(() => {
-  if (completeVideoRevealTimer !== undefined) clearTimeout(completeVideoRevealTimer)
-})
 
 function completedVideoDuration(work: CreatorHistoryItem) {
   if (!work.shotOutputIndexes || !work.shotDurations) return work.requestedDuration || 0
@@ -8762,11 +8785,6 @@ onBeforeUnmount(() => {
 .result-heading-actions .primary-soft { border-color: #9cd9cf; color: var(--creator-accent-strong); background: #effbf8; }
 .result-heading-actions .primary-soft:hover:not(:disabled) { border-color: #8fd3c8; color: var(--creator-accent-strong); background: #e6f8f3; }
 .complete-video-card { overflow: hidden; margin-bottom: 24px; border: 1px solid #cadbd8; border-radius: var(--creator-radius-large); background: rgb(255 255 255 / 84%); box-shadow: 0 12px 30px rgb(25 74 67 / 10%); }
-/* Composed but not decoded yet: the card loads out of sight and takes no room, then fades in finished. */
-.complete-video-card.is-preparing { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; border: 0; opacity: 0; pointer-events: none; clip-path: inset(50%); }
-.complete-video-card:not(.is-preparing) { animation: complete-video-reveal 320ms ease-out; }
-@keyframes complete-video-reveal { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .complete-video-card:not(.is-preparing) { animation: none; } }
 .complete-video-card > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; border-bottom: 1px solid #dce7e5; }
 .complete-video-card > header > div { min-width: 0; }
 .complete-video-card > header .eyebrow { margin: 0 0 4px; font-weight: 600; }
