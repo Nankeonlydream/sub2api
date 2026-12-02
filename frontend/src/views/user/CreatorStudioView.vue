@@ -240,9 +240,9 @@
                 <!-- Slots redone in place keep the result layout; the count pill already says how many are done, and the duration pill ticks with that run. -->
                 <h2 :aria-live="hasRegeneratingSlot ? 'polite' : undefined">{{ hasRegeneratingSlot ? '正在生成' : selectedWork.status === 'failed' && !isInPlaceRetry(selectedWork) && !hasPartialImages(selectedWork) ? '这次没有完成' : '本次创作' }}</h2>
                 <span v-if="hasResultActions(selectedWork) || hasRegeneratingSlot" class="result-heading-pills">
-                  <!-- Shots redone in place count up like images: finished / total. -->
-                  <span v-if="hasResultActions(selectedWork) || (hasRegeneratingSlot && selectedWork.type === 'video')" class="result-count-pill">
-                    {{ hasRegeneratingSlot && selectedWork.type === 'video' ? `${selectedWork.outputs.filter(Boolean).length} / ${resultOutputCount(selectedWork)} 段` : isMultiShotVideo(selectedWork) && selectedWork.outputs.length ? `完整成片 + ${selectedWork.outputs.length} 段` : hasResultImages(selectedWork) && selectedWork.outputs.length < resultOutputCount(selectedWork) ? `${selectedWork.outputs.length} / ${resultOutputCount(selectedWork)} 张` : `${resultOutputCount(selectedWork)} ${selectedWork.type === 'image' ? '张' : '段'}` }}
+                  <!-- Shots and images redone in place count up the same way: finished / total, also while none has finished yet. -->
+                  <span v-if="hasResultActions(selectedWork) || hasRegeneratingSlot" class="result-count-pill">
+                    {{ hasRegeneratingSlot && selectedWork.type === 'video' ? `${selectedWork.outputs.filter(Boolean).length} / ${resultOutputCount(selectedWork)} 段` : hasRegeneratingSlot ? `${settledOutputCount} / ${resultOutputCount(selectedWork)} 张` : isMultiShotVideo(selectedWork) && selectedWork.outputs.length ? `完整成片 + ${selectedWork.outputs.length} 段` : hasResultImages(selectedWork) && selectedWork.outputs.length < resultOutputCount(selectedWork) ? `${selectedWork.outputs.length} / ${resultOutputCount(selectedWork)} 张` : `${resultOutputCount(selectedWork)} ${selectedWork.type === 'image' ? '张' : '段'}` }}
                   </span>
                   <span v-if="hasRegeneratingSlot && selectedGeneration" class="result-count-pill result-duration-pill generation-elapsed-pill">耗时 {{ generationElapsedDurationLabel }}</span>
                   <span v-else-if="selectedWork.status !== 'pending'" class="result-count-pill result-duration-pill" :title="`完成耗时 ${formatCompletionDuration(selectedWork)}`">耗时 {{ formatCompletionDuration(selectedWork) }}</span>
@@ -4342,6 +4342,15 @@ async function requestImageSlots(work: CreatorHistoryItem, input: ImageGeneratio
     // The failed card shows this reason while the other images are still drawing.
     work.error = partialImageError(work, requestCount, error, input.capability)
   }
+  // A batch request draws every remaining image at once, and slot retries run
+  // beside the other slots of the same work on one shared task. The line is
+  // built from the work's own counts, not from the image this call handles, so
+  // it never names one image and matches the "n / m" pill in the heading.
+  const showDrawingProgress = () => {
+    const done = work.outputs.filter(output => output && !savingImageSources.has(output)).length
+    const failed = task.failedCount ? `，${task.failedCount} 张失败` : ''
+    task.progress = requestCount > 1 ? `正在同时生成 ${requestCount} 张图片（已完成 ${done} 张${failed}）` : '正在调用图片模型'
+  }
   if (requestsSingleImage && requestAttempts > 1) {
     // Single-image requests run all at once; each image is saved as soon as
     // it finishes, so a slow or failed one never holds back the others.
@@ -4381,10 +4390,7 @@ async function requestImageSlots(work: CreatorHistoryItem, input: ImageGeneratio
     if (saveError) throw saveError
   }
   else for (let index = 0; index < requestAttempts && outputs.length < requestCount; index++) {
-    const failedNote = task.failedCount ? `（${task.failedCount} 张失败）` : ''
-    task.progress = requestCount > 1
-      ? `正在生成第 ${requestedIndexes[index] + 1} / ${requestCount} 张图片${failedNote}`
-      : '正在调用图片模型'
+    showDrawingProgress()
     let generated
     try {
       generated = await generateWithRetry(requestedIndexes[index])
@@ -4392,6 +4398,7 @@ async function requestImageSlots(work: CreatorHistoryItem, input: ImageGeneratio
       if (error instanceof ImageTaskPendingError) throw error
       lastError = error
       markFailed(requestsSingleImage ? [requestedIndexes[index]] : requestedIndexes.filter(slot => !work.imageOutputIndexes?.includes(slot)), error)
+      showDrawingProgress()
       await persistWork(work)
       // A batch request already asked for every remaining image.
       if (!requestsSingleImage) break
@@ -4400,6 +4407,8 @@ async function requestImageSlots(work: CreatorHistoryItem, input: ImageGeneratio
     task.progress = '图片已生成，正在保存原图到当前浏览器'
     await saveImageBatch(work, generated.result, generated.taskId, input, requestsSingleImage || onlyIndex !== undefined ? requestedIndexes[index] : undefined)
     outputs.splice(0, outputs.length, ...work.outputs)
+    // Other slots of this work may still be drawing; do not leave "saving" on screen for them.
+    if (work.outputs.length < requestCount) showDrawingProgress()
   }
   // Read work.outputs again: another request on this work may have saved images meanwhile.
   work.outputs = work.outputs.slice(0, requestCount)

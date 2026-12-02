@@ -7147,6 +7147,61 @@ describe('CreatorStudioView', () => {
     }
   })
 
+  it('shows the same simultaneous progress in the history list as in the heading for a batch request', async () => {
+    // Grok asks for every image in one request, so no image is "第 1 张" while the others wait.
+    listGroups.mockResolvedValue([group])
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'grok-imagine-image' }])
+    generateImage.mockImplementationOnce(() => new Promise(() => {}))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.capability-switch button')[1].trigger('click')
+      await flushPromises()
+      await wrapper.get('#creator-prompt').setValue('Grok 批量进度')
+      for (let index = 1; index < 4; index++) await wrapper.get('button[title="增加数量"]').trigger('click')
+      await wrapper.get('.generate-button').trigger('click')
+      await flushPromises()
+      expect(generateImage).toHaveBeenCalledTimes(1)
+      expect(generateImage.mock.calls[0][1].n).toBe(4)
+      expect(wrapper.get('.result-heading .result-count-pill').text()).toBe('0 / 4 张')
+      expect(wrapper.get('.history-item.generating .history-progress').text()).toBe('正在同时生成 4 张图片（已完成 0 张）')
+      expect(wrapper.get('.history-item.generating .history-progress').text()).not.toContain('第 1')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows the same drawing progress in the heading and the history list when retrying all failed images', async () => {
+    listGroups.mockResolvedValue([group])
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'grok-imagine-image' }])
+    // Every image of the first run fails for good; the retry sends one request per slot and they all hang while drawing.
+    generateImage.mockRejectedValueOnce(Object.assign(new Error('Invalid image request'), { status: 400 }))
+      .mockImplementation(() => new Promise(() => {}))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.capability-switch button')[1].trigger('click')
+      await flushPromises()
+      await wrapper.get('#creator-prompt').setValue('Grok 全部重试进度')
+      for (let index = 1; index < 4; index++) await wrapper.get('button[title="增加数量"]').trigger('click')
+      await wrapper.get('.generate-button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.partial-result-notice strong').text()).toBe('4 张图片未生成')
+
+      await wrapper.get('.partial-result-notice button').trigger('click')
+      await flushPromises()
+      // The retry keeps the result layout, so the heading carries the count and the clock.
+      expect(wrapper.get('.result-heading h2').text()).toBe('正在生成')
+      expect(wrapper.get('.result-heading .result-count-pill').text()).toBe('0 / 4 张')
+      expect(wrapper.get('.result-heading .generation-elapsed-pill').text()).toMatch(/耗时 \d+ 秒/)
+      expect(wrapper.get('.history-item.generating .history-progress').text()).toBe('正在同时生成 4 张图片（已完成 0 张）')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('counts a generated image as done only after its original is saved in the browser', async () => {
     listGroups.mockResolvedValue([image2Group])
     listKeys.mockResolvedValue({ items: [image2Key], total: 1, page: 1, page_size: 100, pages: 1 })
