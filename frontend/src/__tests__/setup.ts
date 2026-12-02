@@ -96,3 +96,15 @@ config.global.stubs = {
 
 // 设置全局测试超时
 vi.setConfig({ testTimeout: 10000 })
+
+// jsdom (24) Blob has no arrayBuffer(); its FileReader settles a macrotask later
+// than flushPromises(). Read jsdom's in-memory buffer directly so reference
+// uploads resolve like a browser's already-loaded Blob.
+if (typeof Blob !== 'undefined' && typeof Blob.prototype.arrayBuffer !== 'function') {
+  Blob.prototype.arrayBuffer = function arrayBuffer(this: Blob) {
+    const implKey = Object.getOwnPropertySymbols(this).find(symbol => symbol.description === 'impl')
+    const buffer: Uint8Array | undefined = implKey ? (this as any)[implKey]?._buffer : undefined
+    if (!buffer) return Promise.reject(new Error('Blob buffer unavailable'))
+    return Promise.resolve(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer)
+  }
+}

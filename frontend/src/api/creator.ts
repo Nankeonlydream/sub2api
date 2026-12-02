@@ -1,4 +1,5 @@
 import { buildGatewayUrl } from './client'
+import { readBlobBytes } from '@/utils/readBlobBytes'
 import {
   MINIMAX_H3_ASPECT_RATIOS,
   MINIMAX_H3_MAX_REFERENCE_IMAGES,
@@ -297,13 +298,53 @@ function normalizeOpenAIImages(body: any, fallbackMimeType: string): ImageGenera
   }
 }
 
-function appendFormValue(form: FormData, name: string, value: unknown) {
-  if (value === undefined || value === null || value === '') return
-  if (value instanceof Blob) {
-    form.append(name, value)
-    return
+export class ReferenceReadError extends Error {
+  constructor() {
+    super('参考图读取失败，请删除后重新上传参考图再试')
+    this.name = 'ReferenceReadError'
   }
-  form.append(name, typeof value === 'object' ? JSON.stringify(value) : String(value))
+}
+
+function multipartHeaderValue(value: string) {
+  return value.replace(/"/g, '%22').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+}
+
+// The multipart body is encoded into one in-memory byte array instead of being
+// sent as FormData. iOS Safari streams FormData files from disk while sending:
+// a photo-picker file that has since been cleaned up, or a connection retry
+// that cannot rewind the stream, ends in "Load failed" or reaches the gateway
+// with an empty body. A byte array has a fixed length and can be resent as is.
+async function encodeMultipart(fields: Record<string, unknown>, references: File[]) {
+  const boundary = `----CreatorBoundary${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`
+  const encoder = new TextEncoder()
+  const parts: Uint8Array[] = []
+  for (const [name, value] of Object.entries(fields)) {
+    if (value === undefined || value === null || value === '') continue
+    const text = typeof value === 'object' ? JSON.stringify(value) : String(value)
+    parts.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${multipartHeaderValue(name)}"\r\n\r\n${text}\r\n`))
+  }
+  for (const reference of references) {
+    let bytes: ArrayBuffer
+    try {
+      bytes = await readBlobBytes(reference)
+    } catch {
+      throw new ReferenceReadError()
+    }
+    if (!bytes.byteLength && reference.size) throw new ReferenceReadError()
+    const filename = multipartHeaderValue(reference.name || 'image')
+    const type = reference.type || 'application/octet-stream'
+    parts.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="image"; filename="${filename}"\r\nContent-Type: ${type}\r\n\r\n`))
+    parts.push(new Uint8Array(bytes))
+    parts.push(encoder.encode('\r\n'))
+  }
+  parts.push(encoder.encode(`--${boundary}--\r\n`))
+  const body = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0))
+  let offset = 0
+  for (const part of parts) {
+    body.set(part, offset)
+    offset += part.byteLength
+  }
+  return { body, contentType: `multipart/form-data; boundary=${boundary}` }
 }
 
 function buildOpenAIJSONPayload(input: ImageGenerationInput): Record<string, unknown> {
@@ -376,15 +417,11 @@ async function generateOpenAIImage(
       body: JSON.stringify(buildOpenAIJSONPayload(input)),
     }, meta)
   } else {
-    const form = new FormData()
-    const fields = buildOpenAIJSONPayload(input)
-    for (const [name, value] of Object.entries(fields)) appendFormValue(form, name, value)
-    for (const reference of references) form.append('image', reference, reference.name)
-
+    const multipart = await encodeMultipart(buildOpenAIJSONPayload(input), references)
     body = await fetchJSON<any>(buildGatewayUrl('/v1/images/edits'), {
       method: 'POST',
-      headers: authHeaders(apiKey, { 'X-Sub2API-Creator': 'image' }),
-      body: form,
+      headers: authHeaders(apiKey, { 'Content-Type': multipart.contentType, 'X-Sub2API-Creator': 'image' }),
+      body: multipart.body,
     }, meta)
   }
 
@@ -502,10 +539,12 @@ export async function submitCreatorImageTask(apiKey: string, input: ImageGenerat
       body: JSON.stringify(buildOpenAIJSONPayload(input)),
     }
   } else {
-    const form = new FormData()
-    for (const [name, value] of Object.entries(buildOpenAIJSONPayload(input))) appendFormValue(form, name, value)
-    for (const reference of references) form.append('image', reference, reference.name)
-    init = { method: 'POST', headers: authHeaders(apiKey, { 'X-Sub2API-Creator': 'image' }), body: form }
+    const multipart = await encodeMultipart(buildOpenAIJSONPayload(input), references)
+    init = {
+      method: 'POST',
+      headers: authHeaders(apiKey, { 'Content-Type': multipart.contentType, 'X-Sub2API-Creator': 'image' }),
+      body: multipart.body,
+    }
   }
   const path = references.length ? '/v1/images/edits/async' : '/v1/images/generations/async'
   const response = await fetch(buildGatewayUrl(path), init)

@@ -11,6 +11,7 @@ export default {
       payg: 'Use official pay-as-you-go endpoint',
       endpointHint: 'These buttons replace the current endpoint. The API key must match its plan endpoint. Existing OpenAI accounts are not migrated automatically.'
     },
+    networkRequestFailed: 'The connection was interrupted and the request did not finish. Check your network and try again.',
     loading: 'Loading...',
     submitting: 'Submitting...',
     justNow: 'just now',

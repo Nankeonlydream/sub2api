@@ -1453,6 +1453,9 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { keysAPI } from '@/api/keys'
 import { userGroupsAPI } from '@/api/groups'
+import { readBlobBytes } from '@/utils/readBlobBytes'
+import { saveMediaFiles, type MediaFile } from '@/utils/saveMediaFile'
+import { creatorDataUrlToBlob } from '@/services/creatorImageBlobs'
 import {
   createCreatorVideo,
   downloadCreatorImage,
@@ -3199,8 +3202,34 @@ async function createAndUseKey() {
 // workspace starts at the top. Tapping the active tab also returns to the top.
 function scrollPageTopOnMobile() {
   if (!window.matchMedia?.('(max-width: 800px)').matches) return
+  scrollStudioTop()
+}
+
+function toolbarStickyTop() {
+  const toolbar = toolbarElement.value
+  return toolbar ? Number.parseFloat(getComputedStyle(toolbar).top) || 0 : 0
+}
+
+// "Top" on mobile leaves the card one page gutter below the site header, the
+// same inset it has on the left and right. The layout above the card keeps
+// resizing during the smooth scroll, so settle on the measured card position
+// instead of trusting scrollY 0.
+function studioTopOffset() {
+  const studio = studioElement.value
+  const gutter = studio ? Math.max(0, studio.getBoundingClientRect().left) : 0
+  return toolbarStickyTop() + gutter
+}
+
+function scrollStudioTop() {
+  const studio = studioElement.value
   stopSettingsReveal()
-  window.scrollTo?.({ top: 0, behavior: 'smooth' })
+  if (!studio) {
+    window.scrollTo?.({ top: 0, behavior: 'smooth' })
+    return
+  }
+  const top = Math.max(0, window.scrollY + studio.getBoundingClientRect().top - studioTopOffset())
+  window.scrollTo?.({ top, behavior: 'smooth' })
+  settleReveal(studio, studioTopOffset)
 }
 
 async function switchMode(mode: StudioMode) {
@@ -3240,23 +3269,23 @@ function revealSettingsOnMobile() {
     // rather than a fixed scroll margin, since the toolbar height varies by device.
     panel.style.scrollMarginTop = `${settingsRevealOffset()}px`
     panel.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
-    settleSettingsReveal(panel)
+    settleReveal(panel, settingsRevealOffset)
   })
 }
 
 function settingsRevealOffset() {
   const toolbar = toolbarElement.value
   if (!toolbar) return 0
-  const top = Number.parseFloat(getComputedStyle(toolbar).top) || 0
-  return top + toolbar.getBoundingClientRect().height
+  return toolbarStickyTop() + toolbar.getBoundingClientRect().height
 }
 
-// The canvas above the settings keeps resizing while the smooth scroll runs
-// (the result view swaps back to the brief and its height transitions), so
-// the scroll ends a few pixels off. Once it settles, close the remaining gap.
+// The canvas keeps resizing while the smooth scroll runs (the result view
+// swaps back to the brief and its height transitions), so the scroll ends a
+// few pixels off. Once it settles, close the gap between the target's top and
+// the viewport offset it should land at.
 let settingsRevealFrame = 0
 let stopSettingsReveal = () => {}
-function settleSettingsReveal(panel: HTMLElement) {
+function settleReveal(panel: HTMLElement, targetOffset: () => number) {
   stopSettingsReveal()
   // A touch or wheel means the user took over scrolling; never pull them back.
   const stop = () => {
@@ -3280,7 +3309,7 @@ function settleSettingsReveal(panel: HTMLElement) {
     stillFrames = Math.abs(top - lastTop) < 0.5 ? stillFrames + 1 : 0
     lastTop = top
     if (stillFrames >= 6) {
-      const delta = top - settingsRevealOffset()
+      const delta = top - targetOffset()
       if (Math.abs(delta) < 1 || corrections >= 3) return stop()
       corrections++
       stillFrames = 0
@@ -3415,6 +3444,15 @@ async function gifFirstFrameAsPng(file: File): Promise<File> {
   }
 }
 
+// iOS hands the page a photo-picker file backed by a temporary copy that can
+// be cleaned up while the user is still adjusting settings; sending it later
+// then fails with "Load failed" or an empty body. Copy it into memory now.
+async function inMemoryFile(file: File) {
+  const bytes = await readBlobBytes(file)
+  if (!bytes.byteLength && file.size) throw new Error('empty read')
+  return new File([bytes], file.name, { type: file.type, lastModified: file.lastModified })
+}
+
 async function addReferenceFiles(files: File[]) {
   if (processingReferenceImages.value) return
   const targetReferences = activeReferenceImages.value
@@ -3440,6 +3478,12 @@ async function addReferenceFiles(files: File[]) {
     const sourceLimitMB = studioMode.value === 'video' ? MAX_VIDEO_REFERENCE_SOURCE_MB : MAX_REFERENCE_IMAGE_SIZE_MB
     if (file.size > sourceLimit) {
       appStore.showError(`${file.name} 超过 ${sourceLimitMB}MB`)
+      continue
+    }
+    try {
+      file = await inMemoryFile(file)
+    } catch {
+      appStore.showError(`${file.name} 无法读取，请重新选择`)
       continue
     }
     validFiles.push(file)
@@ -3789,8 +3833,13 @@ function captureSettingsScroll() {
 function revealCanvasOnMobile(pageTop = false) {
   if (!window.matchMedia?.('(max-width: 800px)').matches) return
   void nextTick(() => {
-    if (pageTop) window.scrollTo?.({ top: 0, behavior: 'smooth' })
-    else canvasPanelElement.value?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+    if (pageTop) return scrollStudioTop()
+    const canvas = canvasPanelElement.value
+    if (!canvas) return
+    stopSettingsReveal()
+    canvas.style.scrollMarginTop = `${settingsRevealOffset()}px`
+    canvas.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+    settleReveal(canvas, settingsRevealOffset)
   })
 }
 
@@ -4650,6 +4699,8 @@ function isRetryableImageRequestError(error: unknown, capability: ImageCapabilit
   const status = creatorErrorStatus(error)
   if ([429, 500, 502, 503].includes(status)) return true
   if (status === 504 && capability === 'grok') return true
+  // The gateway rejected the request before doing anything; resending is safe.
+  if (status === 400 && /request body is empty/i.test(message)) return true
   return isNoAvailableAccountError(error)
     || PROVIDER_IMAGE_FETCH_FAILURE.test(message)
     || /upstream service temporarily unavailable|service temporarily unavailable|service unavailable|bad gateway|no available/i.test(message)
@@ -4989,13 +5040,26 @@ function localizeSvgGenerationError(message: string) {
   return message
 }
 
+// Browsers word a dropped request differently and only in English: Safari says
+// "Load failed", Chrome "Failed to fetch", Firefox "NetworkError when attempting
+// to fetch resource". The text keeps "连接中断" so download-failure checks still match.
+const BROWSER_NETWORK_FAILURE = /^(?:TypeError:\s*)?(?:load failed|failed to fetch|networkerror when attempting to fetch resource\.?|network request failed|the network connection was lost\.?)$/i
+const BROWSER_NETWORK_FAILURE_MESSAGE = '网络连接中断，请求没有完成。可能是网络不稳定、页面切到了后台，或服务器暂时无法连接，请检查网络后重试。'
+
+function localizeNetworkError(message: string) {
+  return BROWSER_NETWORK_FAILURE.test(message.trim()) ? BROWSER_NETWORK_FAILURE_MESSAGE : message
+}
+
 function creatorGenerationErrorMessage(
   error: unknown,
   mode: StudioMode = studioMode.value,
   capability: ImageCapability = imageCapability.value,
   videoModel = '',
 ) {
-  const message = localizeSvgGenerationError(errorMessage(error, '生成失败'))
+  const rawMessage = errorMessage(error, '生成失败')
+  // Said as is: the generic "slow model or network" hints below would blame the model.
+  if (BROWSER_NETWORK_FAILURE.test(rawMessage.trim())) return BROWSER_NETWORK_FAILURE_MESSAGE
+  const message = localizeSvgGenerationError(rawMessage)
   if (mode === 'image' && isEmptyImageResultError(error)) {
     return '模型没有返回可用图片，已自动重试仍未成功。可能是提示词或参考图触发了上游的安全过滤，请调整描述后重新生成，或稍后再试。'
   }
@@ -5660,7 +5724,7 @@ function openHistoryWork(work: CreatorHistoryItem) {
   // Each opened work starts at the top of the canvas, not where the previous one was scrolled.
   void nextTick(() => { if (canvasPanelElement.value) canvasPanelElement.value.scrollTop = 0 })
   // Wait for the drawer watcher to release the body scroll lock.
-  if (fromDrawer) void nextTick(() => { window.scrollTo?.({ top: 0, behavior: 'smooth' }) })
+  if (fromDrawer) void nextTick(() => { scrollStudioTop() })
 }
 
 watch(historyDrawerOpen, open => {
@@ -6188,6 +6252,8 @@ function isMissingVideoRequest(error: unknown) {
 
 // Relays answer a task the provider gave up on with an English sentence.
 function localizeVideoTaskError(message: string) {
+  // Works saved before failures were translated still hold the browser's English text.
+  message = localizeNetworkError(message)
   if (PROVIDER_IMAGE_FETCH_FAILURE.test(message)) {
     return '上游读取参考图失败，系统已自动重新提交仍未成功。请稍后点击“重新生成”；若反复出现，请换一张图片（建议 JPG / PNG）或切换创作分组。'
   }
@@ -7848,10 +7914,9 @@ async function downloadOutput(url: string, work: CreatorHistoryItem, index: numb
   const outputKey = `${work.id}:${index}`
   downloadingOutputKey.value = outputKey
   try {
-    await saveOutput(url, work, index, Date.now())
+    await saveOutputFiles([await outputMediaFile(url, work, index, Date.now())])
   } catch (error) {
-    const message = errorMessage(error, '作品下载失败')
-    appStore.showError(/failed to fetch|network error/i.test(message) ? '下载连接失败，请稍后重试' : message)
+    appStore.showError(outputDownloadFailureReason(error))
   } finally {
     if (downloadingOutputKey.value === outputKey) downloadingOutputKey.value = ''
   }
@@ -7862,71 +7927,90 @@ async function downloadAllOutputs(work: CreatorHistoryItem) {
   const outputKey = `${work.id}:all`
   downloadingOutputKey.value = outputKey
   const timestamp = Date.now()
+  const files: OutputMediaFile[] = []
   let failed = 0
   let lastError: unknown
   try {
     for (const [index, url] of [...work.outputs].entries()) {
       try {
-        await saveOutput(url, work, index, timestamp)
+        files.push(await outputMediaFile(url, work, index, timestamp))
       } catch (error) {
         failed += 1
         lastError = error
       }
-      // Browsers may drop anchor clicks fired back-to-back.
-      if (index < work.outputs.length - 1) await new Promise(resolve => window.setTimeout(resolve, 300))
     }
+    // One share sheet saves every image to Photos at once on phones.
+    if (files.length) await saveOutputFiles(files)
     if (failed) {
-      const message = errorMessage(lastError, '作品下载失败')
-      const reason = /failed to fetch|network error/i.test(message) ? '下载连接失败，请稍后重试' : message
+      const reason = outputDownloadFailureReason(lastError)
       appStore.showError(failed === work.outputs.length ? reason : `${failed} ${work.type === 'image' ? '张图片' : '段视频'}下载失败：${reason}`)
     }
+  } catch (error) {
+    appStore.showError(outputDownloadFailureReason(error))
   } finally {
     if (downloadingOutputKey.value === outputKey) downloadingOutputKey.value = ''
   }
 }
 
-async function saveOutput(url: string, work: CreatorHistoryItem, index: number, timestamp: number) {
+function outputDownloadFailureReason(error: unknown) {
+  const message = errorMessage(error, '作品下载失败')
+  return error instanceof TypeError || /failed to fetch|network error|load failed/i.test(message) ? '下载连接失败，请稍后重试' : message
+}
+
+// href is set only for a blob: output whose bytes are not known; the
+// production CSP blocks fetch(blob:), so it can only go to an <a download>.
+type OutputMediaFile = MediaFile | { href: string; filename: string }
+
+async function saveOutputFiles(files: OutputMediaFile[]) {
+  const media = files.filter((file): file is MediaFile => 'blob' in file)
+  if (media.length) await saveMediaFiles(media)
+  for (const file of files) {
+    if (!('href' in file)) continue
+    const anchor = document.createElement('a')
+    anchor.href = file.href
+    anchor.download = file.filename
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+  }
+}
+
+// Reads the output's bytes before saving. Local data URLs decode in memory
+// instead of going through an <a download> with a multi-megabyte href, which
+// iOS Safari silently drops.
+async function outputMediaFile(url: string, work: CreatorHistoryItem, index: number, timestamp: number): Promise<OutputMediaFile> {
   const extension = work.type === 'video' ? 'mp4' : imageFileExtension(url)
   const originalIndex = work.type === 'video' ? shotIndexForOutput(work, index) : work.imageOutputIndexes?.[index] ?? index
   const filename = `creator-${timestamp}-${originalIndex + 1}.${extension}`
-  let downloadUrl = url
-  let temporaryUrl = ''
-  const crossOriginDownload = work.type === 'image' && isCrossOriginHttpURL(url)
   if (work.type === 'video') {
     const cached = work.videoBlobs?.[index]
-    let blob: Blob
     if (cached instanceof Blob && cached.size > 0 && (cached.type.startsWith('video/') || cached.type === 'application/octet-stream')) {
-      blob = cached
-    } else {
-      const key = findKeyForWork(work)
-      const requestId = (work.requestId || '').split(',').map(id => id.trim()).filter(Boolean)[index]
-      blob = await downloadCreatorVideo(url, key?.key, requestId)
-      // Repeated clicks reuse the completed read even if the HTTP response
-      // was not cacheable. Generation/recovery already persists video blobs.
-      const blobs = work.videoBlobs ? [...work.videoBlobs] : []
-      blobs[index] = blob
-      work.videoBlobs = blobs
+      return { blob: cached, filename }
     }
-    temporaryUrl = URL.createObjectURL(blob)
-    downloadUrl = temporaryUrl
-  } else if (crossOriginDownload) {
+    const key = findKeyForWork(work)
+    const requestId = (work.requestId || '').split(',').map(id => id.trim()).filter(Boolean)[index]
+    const blob = await downloadCreatorVideo(url, key?.key, requestId)
+    // Repeated clicks reuse the completed read even if the HTTP response
+    // was not cacheable. Generation/recovery already persists video blobs.
+    const blobs = work.videoBlobs ? [...work.videoBlobs] : []
+    blobs[index] = blob
+    work.videoBlobs = blobs
+    return { blob, filename }
+  }
+  if (url.startsWith('data:')) {
+    const blob = creatorDataUrlToBlob(url)
+    if (!blob?.size) throw new Error('图片数据格式无效，无法下载')
+    return { blob, filename }
+  }
+  if (url.startsWith('blob:')) return { href: url, filename }
+  if (isCrossOriginHttpURL(url)) {
     const key = findKeyForWork(work)
     if (!key) throw new Error('未找到图片对应的可用 Key')
-    temporaryUrl = URL.createObjectURL(await loadCreatorImageBlob(key.key, url))
-    downloadUrl = temporaryUrl
-  } else if (!url.startsWith('blob:') && !url.startsWith('data:')) {
-    const response = await fetch(url)
-    if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}`)
-    temporaryUrl = URL.createObjectURL(await response.blob())
-    downloadUrl = temporaryUrl
+    return { blob: await loadCreatorImageBlob(key.key, url), filename }
   }
-  const anchor = document.createElement('a')
-  anchor.href = downloadUrl
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  if (temporaryUrl) window.setTimeout(() => URL.revokeObjectURL(temporaryUrl), 1000)
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}`)
+  return { blob: await response.blob(), filename }
 }
 
 function isCrossOriginHttpURL(url: string) {
@@ -8727,6 +8811,11 @@ onBeforeUnmount(() => {
 .result-missing-media p { margin: 0; font-size: 12px; }
 /* Failed slots mirror the large failure card: same circled icon, and icon -> title equals text -> button. */
 .result-missing-media.is-failed { gap: 0; }
+/* Full-size defaults first: the container-query overrides below have equal specificity and must come later to win. */
+.result-missing-media.is-failed > svg { box-sizing: content-box; width: 22px; height: 22px; padding: 15px; border-radius: 50%; background: #fff; box-shadow: 0 6px 18px rgb(25 74 67 / 10%); }
+.result-missing-media.is-failed strong { margin-top: 20px; line-height: 1.4; }
+.result-missing-media.is-failed p { max-width: 36em; margin: 6px 0 0; line-height: 1.6; overflow-wrap: anywhere; }
+.result-missing-media.is-failed p:not(:last-child) { margin-bottom: 19px; }
 /* The slot keeps its media ratio so cards in a row line up; when a narrow card
    makes it short, the content shrinks to its height instead of overflowing. */
 .result-missing-media.is-failed, .result-missing-media.is-regenerating { container: missing-slot / size; overflow: hidden; min-height: 0; padding: 12px 16px; }
@@ -8752,10 +8841,6 @@ onBeforeUnmount(() => {
   .result-missing-media.is-failed > svg { display: none; }
   .result-missing-media.is-failed strong { margin-top: 0; }
 }
-.result-missing-media.is-failed > svg { box-sizing: content-box; width: 22px; height: 22px; padding: 15px; border-radius: 50%; background: #fff; box-shadow: 0 6px 18px rgb(25 74 67 / 10%); }
-.result-missing-media.is-failed strong { margin-top: 20px; line-height: 1.4; }
-.result-missing-media.is-failed p { max-width: 36em; margin: 6px 0 0; line-height: 1.6; overflow-wrap: anywhere; }
-.result-missing-media.is-failed p:not(:last-child) { margin-bottom: 19px; }
 .result-missing-media.is-pending { color: #52706b; background: #f0f7f5; }
 .result-missing-media.is-regenerating { position: relative; gap: 0; color: #34504b; background: #f3f9f8; }
 .result-missing-media.is-regenerating > :not(.generation-frame-dots), .result-redraw-overlay > :not(.generation-frame-dots) { position: relative; z-index: 1; }

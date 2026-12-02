@@ -112,6 +112,19 @@ describe('useAppStore', () => {
       expect(store.toasts[0].message).toBe('出错了')
     })
 
+    it('把浏览器英文的网络中断错误换成站点语言', () => {
+      const store = useAppStore()
+      store.showError('Load failed')
+      store.showError('TypeError: Failed to fetch')
+      store.showError('Load failed: 其他原因')
+
+      expect(store.toasts.map(toast => toast.message)).toEqual([
+        'common.networkRequestFailed',
+        'common.networkRequestFailed',
+        'Load failed: 其他原因',
+      ])
+    })
+
     it('showWarning 创建 warning 类型 toast', () => {
       const store = useAppStore()
       store.showWarning('警告信息')

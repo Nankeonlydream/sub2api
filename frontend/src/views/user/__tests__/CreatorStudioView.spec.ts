@@ -193,6 +193,17 @@ const AppLayoutStub = {
 
 type StudioWrapper = ReturnType<typeof mount>
 
+// Downloads hand the anchor a blob: URL made right before the click. Read that
+// Blob back (jsdom keeps its bytes in memory) so tests can compare the saved
+// pixels with the original data URL.
+function downloadedHref(anchor: HTMLAnchorElement) {
+  const blob = vi.mocked(URL.createObjectURL).mock.calls.at(-1)?.[0]
+  if (!anchor.href.startsWith('blob:') || !(blob instanceof Blob) || !blob.type.startsWith('image/')) return anchor.href
+  const implKey = Object.getOwnPropertySymbols(blob).find(symbol => symbol.description === 'impl')
+  const bytes: Uint8Array = (blob as any)[implKey!]._buffer
+  return `data:${blob.type};base64,${btoa(String.fromCharCode(...bytes))}`
+}
+
 function pngWithDimensions(width: number, height: number) {
   const header = new Uint8Array(24)
   header.set([137, 80, 78, 71, 13, 10, 26, 10])
@@ -537,7 +548,7 @@ describe('CreatorStudioView', () => {
     generateImage.mockResolvedValue({ data: [{ url: source }] })
     const downloaded: string[] = []
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
-      downloaded.push(this.href)
+      downloaded.push(downloadedHref(this))
     })
     const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
     try {
@@ -574,7 +585,7 @@ describe('CreatorStudioView', () => {
     generateImage.mockResolvedValueOnce({ data: [{ url: sources[0] }] }).mockResolvedValueOnce({ data: [{ url: sources[1] }] })
     const downloaded: { href: string; filename: string }[] = []
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
-      downloaded.push({ href: this.href, filename: this.download })
+      downloaded.push({ href: downloadedHref(this), filename: this.download })
     })
     const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
     try {
@@ -773,7 +784,7 @@ describe('CreatorStudioView', () => {
     }])
     let downloaded: { href: string; filename: string } | undefined
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
-      downloaded = { href: this.href, filename: this.download }
+      downloaded = { href: downloadedHref(this), filename: this.download }
     })
     const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
     try {
@@ -880,6 +891,42 @@ describe('CreatorStudioView', () => {
     expect(wrapper.get('.partial-result-notice p').text()).toBe('上游超时')
     expect(cards[2].get('.result-missing-media p').text()).toBe('点击“重新生成”，单独重做这张图片')
     expect(wrapper.get<HTMLTextAreaElement>('#creator-prompt').element.value).toBe('编辑区的新提示词')
+  })
+
+  it('explains a dropped connection in Chinese instead of the browser\'s "Load failed"', async () => {
+    const work = {
+      id: 'load-failed-images', type: 'image', status: 'completed', prompt: '原作品提示词',
+      model: 'gpt-image-2', provider: 'Image2 生图', groupName: image2Group.name,
+      groupId: image2Group.id, apiKeyId: image2Key.id, imageCapability: 'image2',
+      createdAt: 1, updatedAt: 2, outputs: ['data:image/png;base64,QQ=='], outputCount: 4,
+      imageOutputIndexes: [0], aspectRatio: '1:1', resolution: '1K',
+      outputSize: '1024x1024', imageSizeMode: 'ratio', quality: 'high', outputFormat: 'png',
+      // Saved by an earlier build that kept Safari's own wording.
+      error: '已生成 1 / 4 张，其余 3 张生成失败：Load failed',
+    }
+    listGroups.mockResolvedValue([image2Group])
+    listKeys.mockResolvedValue({ items: [image2Key], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: work.model }])
+    listHistory.mockResolvedValue([work])
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    onTestFinished(() => wrapper.unmount())
+    await flushPromises()
+    await wrapper.get('.history-item-hitbox').trigger('click')
+    await flushPromises()
+
+    const notice = wrapper.get('.partial-result-notice')
+    expect(notice.text()).toContain('网络连接中断，请求没有完成')
+    expect(notice.text()).not.toContain('Load failed')
+
+    // A new failure is translated when it happens, in the toast and the saved work.
+    showError.mockClear()
+    submitImageTask.mockReset().mockResolvedValue(null)
+    generateImage.mockReset().mockRejectedValue(new TypeError('Load failed'))
+    await notice.get('button').trigger('click')
+    await vi.waitFor(() => expect(generateImage).toHaveBeenCalled())
+    await flushPromises()
+    expect(wrapper.get('.partial-result-notice').text()).toContain('网络连接中断，请求没有完成')
+    expect(wrapper.html()).not.toContain('Load failed')
   })
 
   it('regenerates every missing image from the banner in the same work', async () => {
@@ -3088,7 +3135,7 @@ describe('CreatorStudioView', () => {
     listHistory.mockResolvedValue([work])
     let downloaded: { href: string; filename: string } | undefined
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
-      downloaded = { href: this.href, filename: this.download }
+      downloaded = { href: downloadedHref(this), filename: this.download }
     })
 
     const wrapper = mount(CreatorStudioView, {
@@ -3123,7 +3170,7 @@ describe('CreatorStudioView', () => {
     listHistory.mockResolvedValue([work])
     const downloaded: { href: string; filename: string }[] = []
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
-      downloaded.push({ href: this.href, filename: this.download })
+      downloaded.push({ href: downloadedHref(this), filename: this.download })
     })
 
     try {
@@ -3169,7 +3216,7 @@ describe('CreatorStudioView', () => {
     listHistory.mockResolvedValue([work])
     const downloaded: string[] = []
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
-      downloaded.push(this.href)
+      downloaded.push(downloadedHref(this))
     })
 
     const wrapper = mount(CreatorStudioView, {
@@ -7294,7 +7341,7 @@ describe('CreatorStudioView', () => {
       .mockImplementationOnce(() => new Promise(resolve => { finishSecond = resolve }))
     let downloaded: { href: string; filename: string } | undefined
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
-      downloaded = { href: this.href, filename: this.download }
+      downloaded = { href: downloadedHref(this), filename: this.download }
     })
     // Like the real store, each save notifies the page with a fresh copy.
     let notify: ((work: unknown) => void) | undefined

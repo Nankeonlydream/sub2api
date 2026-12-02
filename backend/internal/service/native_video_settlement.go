@@ -302,9 +302,9 @@ func (s *OpenAIGatewayService) queryNativeVideo(ctx context.Context, account *Ac
 	case "failed", "expired":
 		return nativeVideoFailed, nil, nil
 	}
-	// Done without billable output (moderated, errored, no URL) is a failed
+	// Done/completed without billable output (moderated, errored, no URL) is a failed
 	// generation; client polls never charged it either.
-	if isOfficialGrokVideoStatusDone(body) {
+	if isGrokVideoStatusComplete(body) {
 		return nativeVideoFailed, nil, nil
 	}
 	return nativeVideoRunning, nil, nil

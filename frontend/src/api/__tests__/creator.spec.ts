@@ -239,15 +239,34 @@ describe('creator gateway API', () => {
     expect(result.data[0].url).toBe('https://cdn.example/edited.png')
     const [url, init] = vi.mocked(fetch).mock.calls[0]
     expect(String(url)).toMatch(/\/v1\/images\/edits$/)
-    expect(init?.headers).toEqual({ Authorization: 'Bearer sk-edit', 'X-Sub2API-Creator': 'image' })
-    expect(init?.body).toBeInstanceOf(FormData)
-    const form = init?.body as FormData
-    expect(form.get('model')).toBe('gpt-image-2')
-    expect(form.get('prompt')).toBe('change the background')
-    expect(form.get('quality')).toBe('high')
-    expect(form.get('aspect_ratio')).toBe('1:1')
-    expect(form.get('response_format')).toBeNull()
-    expect(form.getAll('image')).toHaveLength(2)
+    const headers = init?.headers as Record<string, string>
+    expect(headers.Authorization).toBe('Bearer sk-edit')
+    expect(headers['X-Sub2API-Creator']).toBe('image')
+    const boundary = headers['Content-Type'].match(/^multipart\/form-data; boundary=(.+)$/)?.[1]
+    expect(boundary).toBeTruthy()
+    // The whole body is one in-memory byte array that Safari can resend on retry.
+    expect(init?.body).toBeInstanceOf(Uint8Array)
+    const text = new TextDecoder().decode(init?.body as Uint8Array)
+    const field = (name: string) => text.match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)\\r\\n`))?.[1]
+    expect(field('model')).toBe('gpt-image-2')
+    expect(field('prompt')).toBe('change the background')
+    expect(field('quality')).toBe('high')
+    expect(field('aspect_ratio')).toBe('1:1')
+    expect(text).not.toContain('name="response_format"')
+    expect(text).toContain('name="image"; filename="first.png"\r\nContent-Type: image/png\r\n\r\nfirst\r\n')
+    expect(text).toContain('name="image"; filename="second.webp"\r\nContent-Type: image/webp\r\n\r\nsecond\r\n')
+    expect(text.endsWith(`--${boundary}--\r\n`)).toBe(true)
+  })
+
+  it('reports an unreadable reference instead of sending an empty upload', async () => {
+    const { submitCreatorImageTask, ReferenceReadError } = await import('@/api/creator')
+    const unreadable = new File(['gone'], 'photo.jpg', { type: 'image/jpeg' })
+    unreadable.arrayBuffer = () => Promise.reject(new DOMException('The I/O read operation failed.', 'NotReadableError'))
+
+    await expect(submitCreatorImageTask('sk-edit', {
+      model: 'gpt-image-2', prompt: 'edit', referenceImages: [unreadable],
+    })).rejects.toBeInstanceOf(ReferenceReadError)
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('uses xAI image fields for Grok Imagine instead of OpenAI-only options', async () => {

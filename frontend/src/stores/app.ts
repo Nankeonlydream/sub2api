@@ -14,6 +14,8 @@ import {
 } from '@/api/admin/system'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
 
+const BROWSER_NETWORK_FAILURE = /^(?:TypeError:\s*)?(?:load failed|failed to fetch|networkerror when attempting to fetch resource\.?|network request failed|the network connection was lost\.?)$/i
+
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
 
@@ -107,6 +109,9 @@ export const useAppStore = defineStore('app', () => {
    * @returns Toast ID for manual dismissal
    */
   function showToast(type: ToastType, message: string, duration?: number): string {
+    // Browsers report a dropped request only in English ("Load failed" on Safari,
+    // "Failed to fetch" on Chrome); say what happened in the site language instead.
+    if (BROWSER_NETWORK_FAILURE.test(message.trim())) message = i18n.global.t('common.networkRequestFailed')
     const id = `toast-${++toastIdCounter}`
     const toast: Toast = {
       id,

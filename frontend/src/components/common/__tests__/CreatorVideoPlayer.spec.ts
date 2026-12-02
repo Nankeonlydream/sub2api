@@ -382,4 +382,74 @@ describe('CreatorVideoPlayer', () => {
     expect(enterFullscreen).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
+
+  it('shows a local video that buffered without firing loadeddata', async () => {
+    const wrapper = mount(CreatorVideoPlayer, { props: { src: 'blob:video' } })
+    try {
+      const video = wrapper.get<HTMLVideoElement>('video')
+      Object.defineProperty(video.element, 'readyState', { configurable: true, value: 4 })
+      await video.trigger('canplay')
+      expect(wrapper.find('.video-play-toggle').exists()).toBe(true)
+      expect(wrapper.emitted('ready')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('reloads a local video once when the page returns from the background with it still loading', async () => {
+    const wrapper = mount(CreatorVideoPlayer, { props: { src: 'blob:video' } })
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    try {
+      const video = wrapper.get<HTMLVideoElement>('video')
+      const load = vi.spyOn(video.element, 'load').mockImplementation(() => {})
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(load).toHaveBeenCalledTimes(1)
+      Object.defineProperty(video.element, 'readyState', { configurable: true, value: 2 })
+      await video.trigger('loadeddata')
+      expect(wrapper.find('.video-play-toggle').exists()).toBe(true)
+      // A ready player is left alone.
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(load).toHaveBeenCalledTimes(1)
+    } finally {
+      visibility.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('reloads a stalled local video once, then offers the manual retry instead of loading forever', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(CreatorVideoPlayer, { props: { src: 'blob:video' } })
+    try {
+      const video = wrapper.get<HTMLVideoElement>('video')
+      const load = vi.spyOn(video.element, 'load').mockImplementation(() => {})
+      await vi.advanceTimersByTimeAsync(7999)
+      expect(load).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(load).toHaveBeenCalledTimes(1)
+      // The reload starts a fresh load, which arms the check again.
+      await video.trigger('loadstart')
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.video-load-error').exists()).toBe(true)
+      expect(wrapper.emitted('error')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves remote video loading to the network', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(CreatorVideoPlayer, { props: { src: 'https://cdn.example/video.mp4' } })
+    try {
+      const load = vi.spyOn(wrapper.get<HTMLVideoElement>('video').element, 'load').mockImplementation(() => {})
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(load).not.toHaveBeenCalled()
+      expect(wrapper.find('.video-load-error').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
 })

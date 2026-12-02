@@ -21,6 +21,7 @@
       @loadstart="handleLoadStart"
       @loadedmetadata="handleMetadata"
       @loadeddata="handleLoadedData"
+      @canplay="markReadyIfLoaded"
       @durationchange="readDuration"
       @play="handlePlay"
       @pause="handlePause"
@@ -216,6 +217,7 @@ function resetPlayback() {
     loadingTimer = undefined
     if (state.value === 'loading') showLoadingFeedback.value = true
   }, 150)
+  scheduleStallCheck()
 }
 
 function clearLoadingTimer() {
@@ -238,6 +240,61 @@ function handleMetadata(event: Event) {
   readDuration()
   emit('loadedmetadata', event)
   updateFrameFit()
+  markReadyIfLoaded(event)
+}
+
+// Safari can buffer the first frame without ever firing loadeddata (seen on iOS
+// when the player was created while the page was in the background), so a
+// player that already has data counts as ready from any later media event.
+function markReadyIfLoaded(event: Event) {
+  const media = video.value
+  if (state.value === 'loading' && media && media.readyState >= HAVE_CURRENT_DATA) handleLoadedData(event)
+}
+
+// iOS does not load media for a page in the background and does not resume the
+// load once the page returns, so a video that finished while the user was away
+// stayed on the loading skeleton until the work was reopened. Local blob videos
+// load in well under a second, so one that is still loading after a while, or
+// when the page becomes visible again, is reloaded once.
+const HAVE_CURRENT_DATA = 2
+const STALLED_LOCAL_VIDEO_MS = 8000
+let stallTimer: ReturnType<typeof setTimeout> | undefined
+let stallReloaded = false
+
+function clearStallTimer() {
+  if (stallTimer !== undefined) clearTimeout(stallTimer)
+  stallTimer = undefined
+}
+
+function scheduleStallCheck() {
+  clearStallTimer()
+  if (!props.src.startsWith('blob:')) return
+  stallTimer = setTimeout(() => {
+    stallTimer = undefined
+    recoverStalledLoad()
+  }, STALLED_LOCAL_VIDEO_MS)
+}
+
+function recoverStalledLoad() {
+  const media = video.value
+  if (state.value !== 'loading' || !media) return
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  if (media.readyState >= HAVE_CURRENT_DATA) {
+    handleLoadedData({ currentTarget: media } as unknown as Event)
+    return
+  }
+  if (stallReloaded) {
+    // Still nothing after a reload: offer the manual retry instead of an endless skeleton.
+    if (props.src.startsWith('blob:')) handleError({ currentTarget: media } as unknown as Event)
+    return
+  }
+  stallReloaded = true
+  media.load()
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState !== 'visible' || state.value !== 'loading') return
+  recoverStalledLoad()
 }
 
 // A frame with a fractional height leaves a sub-pixel strip below the pixel-snapped picture, which shows as a thin black line.
@@ -261,6 +318,7 @@ function updateFrameFit() {
 function handleLoadedData(event: Event) {
   if (!isCurrentVideo(event)) return
   clearLoadingTimer()
+  clearStallTimer()
   showLoadingFeedback.value = false
   state.value = 'ready'
   if (video.value) video.value.volume = volume.value
@@ -271,6 +329,7 @@ function handleLoadedData(event: Event) {
 function handleError(event: Event) {
   if (!isCurrentVideo(event)) return
   clearLoadingTimer()
+  clearStallTimer()
   state.value = 'error'
   playing.value = false
   stopProgressLoop()
@@ -278,11 +337,15 @@ function handleError(event: Event) {
 }
 
 function retry() {
+  stallReloaded = false
   resetPlayback()
   video.value?.load()
 }
 
-watch(() => props.src, resetPlayback, { immediate: true, flush: 'sync' })
+watch(() => props.src, () => {
+  stallReloaded = false
+  resetPlayback()
+}, { immediate: true, flush: 'sync' })
 function syncFullscreen() {
   fullscreen.value = !!frame.value && document.fullscreenElement === frame.value
   if (fullscreen.value) {
@@ -295,6 +358,7 @@ function syncFullscreen() {
 
 onMounted(() => {
   document.addEventListener('fullscreenchange', syncFullscreen)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   if (typeof ResizeObserver !== 'undefined' && frame.value) {
     frameResizeObserver = new ResizeObserver(updateFrameFit)
     frameResizeObserver.observe(frame.value)
@@ -302,8 +366,10 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', syncFullscreen)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   frameResizeObserver?.disconnect()
   clearLoadingTimer()
+  clearStallTimer()
   clearTouchControlsTimer()
   stopProgressLoop()
   endScrub()
