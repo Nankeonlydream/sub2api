@@ -137,11 +137,10 @@ func TestOpenAIImagesGIFFrameOptionsReachUpstream(t *testing.T) {
 	require.EqualValues(t, 12, gjson.GetBytes(direct, "frame_count").Int())
 	require.EqualValues(t, 150, gjson.GetBytes(direct, "frame_duration_ms").Int())
 
-	responses, err := buildOpenAIImagesResponsesRequest(parsed, parsed.Model)
-	require.NoError(t, err)
-	require.Equal(t, "gif", gjson.GetBytes(responses, "tools.0.output_format").String())
-	require.EqualValues(t, 12, gjson.GetBytes(responses, "tools.0.frame_count").Int())
-	require.EqualValues(t, 150, gjson.GetBytes(responses, "tools.0.frame_duration_ms").Int())
+	// Since upstream v2.28.3 the Responses tool path refuses GIF frame controls
+	// instead of silently dropping them on a legacy fallback.
+	_, err = buildOpenAIImagesResponsesRequest(parsed, parsed.Model)
+	require.ErrorContains(t, err, "native Images endpoint")
 	require.Equal(t, "image/gif", openAIImageOutputMIMEType("gif"))
 	require.Equal(t, "image/svg+xml", openAIImageOutputMIMEType("svg"))
 }
