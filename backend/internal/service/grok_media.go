@@ -401,9 +401,10 @@ func (s *OpenAIGatewayService) SelectMediaVideoRequestAccount(
 // model/duration; we fall back to this snapshot, then defaults.
 type GrokVideoPendingBilling struct {
 	// New durable relay jobs must never fall back to mutable legacy pricing.
-	DurableRelay   bool     `json:"durable_relay,omitempty"`
-	WanUnitPrice   *float64 `json:"wan_unit_price,omitempty"`
-	UpstreamTaskID string   `json:"upstream_task_id,omitempty"`
+	DurableRelay   bool                  `json:"durable_relay,omitempty"`
+	AgentPricing   *AgentBillingSnapshot `json:"agent_pricing,omitempty"`
+	WanUnitPrice   *float64              `json:"wan_unit_price,omitempty"`
+	UpstreamTaskID string                `json:"upstream_task_id,omitempty"`
 	// H3 and Seedance price requested seconds at submission; later
 	// tariff edits cannot reprice a task. The JSON name predates Seedance.
 	MiniMaxH3BaseCost    *float64 `json:"minimax_h3_base_cost,omitempty"`
@@ -501,7 +502,7 @@ func normalizeGrokVideoPendingBilling(requestID string, pending GrokVideoPending
 	pending.UpstreamModel = strings.TrimSpace(pending.UpstreamModel)
 	pending.OriginalModel = strings.TrimSpace(pending.OriginalModel)
 	if pending.VideoResolution != "" && pending.MiniMaxH3BaseCost == nil {
-		pending.VideoResolution = NormalizeVideoBillingResolutionOrDefault(pending.VideoResolution)
+		pending.VideoResolution = (&OpenAIForwardResult{ResponseID: requestID, VideoResolution: pending.VideoResolution}).VideoBillingResolution()
 	}
 	// Fixed-quote relay videos and OpenAI video tasks keep their real length
 	// (Seedance 2.5 runs to 30s).

@@ -256,3 +256,5 @@ backend/internal/service/data/
 !docs/formal-verification/
 !docs/formal-verification/**
 /docs/formal-verification/states/
+
+!docs/BINANCE_UID_PAYMENT.md

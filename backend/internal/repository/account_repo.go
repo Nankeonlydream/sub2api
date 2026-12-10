@@ -713,12 +713,13 @@ func (r *accountRepository) updateLockedAccount(
 	}
 
 	schedulable := account.Schedulable
-	// OAuth authentication failures are blocked by status, not by the persistent
-	// scheduling switch. An ordinary edit of an errored account must preserve the
-	// current switch rather than overwrite it with the caller's stale snapshot.
-	preserveOAuthErrorScheduling := account.Status == service.StatusError &&
-		account.Platform == service.PlatformOpenAI && account.Type == service.AccountTypeOAuth
-	if account.Status == service.StatusError && !preserveOAuthErrorScheduling {
+	// Recoverable authentication/balance failures are blocked by status, not by
+	// the persistent scheduling switch. Ordinary edits preserve the current
+	// switch instead of overwriting it with the caller's stale snapshot.
+	preserveErrorScheduling := account.Status == service.StatusError &&
+		((account.Platform == service.PlatformOpenAI && account.Type == service.AccountTypeOAuth) ||
+			(account.Type == service.AccountTypeAPIKey && account.ErrorMessage == service.UpstreamBalanceExhaustedError))
+	if account.Status == service.StatusError && !preserveErrorScheduling {
 		schedulable = false
 	}
 
@@ -730,13 +731,13 @@ func (r *accountRepository) updateLockedAccount(
 		SetConcurrency(account.Concurrency).
 		SetPriority(account.Priority).
 		SetAutoPauseOnExpired(account.AutoPauseOnExpired)
-	// A settings form may have read active before a concurrent 401 committed.
-	// OpenAI OAuth SetError now preserves the scheduling switch, so retaining
-	// the current status/error is the persistent authentication fence.
-	if !service.PreserveAccountStatus(ctx) || account.Platform != service.PlatformOpenAI || account.Type != service.AccountTypeOAuth {
+	// A settings form may predate a concurrent authentication/balance failure.
+	// Preserve the status fence when the caller did not explicitly change status.
+	if !service.PreserveAccountStatus(ctx) || (account.Type != service.AccountTypeAPIKey &&
+		(account.Platform != service.PlatformOpenAI || account.Type != service.AccountTypeOAuth)) {
 		builder.SetStatus(account.Status).SetErrorMessage(account.ErrorMessage)
 	}
-	if !preserveOAuthErrorScheduling && (!accounttimer.PreserveSchedulable(ctx) || account.Status == service.StatusError) {
+	if !preserveErrorScheduling && (!accounttimer.PreserveSchedulable(ctx) || account.Status == service.StatusError) {
 		builder.SetSchedulable(schedulable)
 	}
 	if account.IsGateway() {
@@ -3634,6 +3635,9 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	if account.ProxyID != nil {
 		proxyID = *account.ProxyID
 	}
+	if err := recoverUpstreamBalanceInTx(ctx, client, account, snapshot); err != nil {
+		return err
+	}
 	result, err := client.ExecContext(ctx, `
 		UPDATE accounts
 		SET
@@ -3838,7 +3842,15 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			return 0, err
 		}
 		credentialPlaceholder = "$" + itoa(idx)
-		setClauses = append(setClauses, "credentials = COALESCE(credentials, '{}'::jsonb) || "+credentialPlaceholder+"::jsonb")
+		credExpr := "COALESCE(credentials, '{}'::jsonb) || " + credentialPlaceholder + "::jsonb"
+		if rawBase, hasBase := updates.Credentials["base_url"].(string); hasBase && strings.TrimSpace(rawBase) != "" {
+			if _, hasAPIBaseURLs := updates.Credentials["api_base_urls"]; !hasAPIBaseURLs {
+				baseExpr := "btrim(" + credentialPlaceholder + "::jsonb ->> 'base_url')"
+				anthropicBaseExpr := "COALESCE(NULLIF(regexp_replace(" + baseExpr + ", '/v1/?$', ''), ''), " + baseExpr + ")"
+				credExpr = "CASE WHEN platform = 'ollama_cloud' AND jsonb_typeof(credentials -> 'api_base_urls') = 'object' THEN (" + credExpr + ") || jsonb_build_object('api_base_urls', jsonb_build_object('chat_completions', " + baseExpr + ", 'responses', " + baseExpr + ", 'anthropic', " + anthropicBaseExpr + ")) ELSE " + credExpr + " END"
+			}
+		}
+		setClauses = append(setClauses, "credentials = "+credExpr)
 		args = append(args, payload)
 		idx++
 	}
@@ -3849,8 +3861,8 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	}
 	if _, ok := updates.Credentials["base_url"]; ok {
 		ollamaGroupIdentityChanges = append(ollamaGroupIdentityChanges,
-			"NOT ("+ollamaCloudBaseURLMatchesSQL("credentials ->> 'base_url'")+
-				" AND "+ollamaCloudBaseURLMatchesSQL(credentialPlaceholder+"::jsonb ->> 'base_url'")+")")
+			"COALESCE(NOT ("+ollamaCloudBaseURLMatchesSQL("credentials ->> 'base_url'")+
+				" AND "+ollamaCloudBaseURLMatchesSQL(credentialPlaceholder+"::jsonb ->> 'base_url'")+"), true)")
 	}
 
 	// OpenCode Go 身份清理与 Ollama 同范式但更精确：仅当旧行按新谓词属于 OpenCode
@@ -4614,7 +4626,8 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 				extra #>> '{upstream_billing_probe,next_probe_at}' AS next_probe_at
 			FROM accounts
 			WHERE deleted_at IS NULL
-				AND status = 'active'
+				AND (status = 'active' OR (status = 'error' AND type = 'apikey' AND schedulable = TRUE
+					AND error_message = $3))
 				AND (type = 'apikey' OR (type = 'gateway' AND platform = 'gateway'))
 				AND extra @> '{"upstream_billing_probe_enabled": true}'::jsonb
 		), parsed AS MATERIALIZED (
@@ -4665,7 +4678,7 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 			CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz END ASC NULLS FIRST,
 			id ASC
 		LIMIT $2
-	`, now.UTC(), limit)
+	`, now.UTC(), limit, service.UpstreamBalanceExhaustedError)
 	if err != nil {
 		return nil, err
 	}
