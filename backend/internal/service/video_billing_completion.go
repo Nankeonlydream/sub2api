@@ -17,6 +17,7 @@ import (
 func MergeRelayVideoCompletion(status *OpenAIForwardResult, pending *GrokVideoPendingBilling, taskID string) *OpenAIForwardResult {
 	merged := *status
 	merged.AgentPricing, merged.AgentPricingCaptured = pending.AgentPricing, true
+	merged.FundingLeaseID = pending.FundingLeaseID
 	merged.Model, merged.BillingModel, merged.UpstreamModel = pending.Model, pending.BillingModel, pending.UpstreamModel
 	merged.RequestID, merged.ResponseID = StableGrokVideoBillingRequestID(taskID), taskID
 	merged.VideoResolution, merged.VideoDurationSeconds = pending.VideoResolution, pending.VideoDurationSeconds
@@ -29,6 +30,7 @@ func MergeRelayVideoCompletion(status *OpenAIForwardResult, pending *GrokVideoPe
 func MergeSeedanceCompletion(status *OpenAIForwardResult, pending *GrokVideoPendingBilling, taskID string) *OpenAIForwardResult {
 	merged := *status
 	merged.AgentPricing, merged.AgentPricingCaptured = pending.AgentPricing, true
+	merged.FundingLeaseID = pending.FundingLeaseID
 	merged.Model = pending.Model
 	merged.BillingModel = firstNonEmpty(pending.BillingModel, pending.Model)
 	merged.UpstreamModel = firstNonEmpty(pending.UpstreamModel, status.UpstreamModel)

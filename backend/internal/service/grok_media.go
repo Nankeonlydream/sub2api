@@ -402,6 +402,7 @@ func (s *OpenAIGatewayService) SelectMediaVideoRequestAccount(
 type GrokVideoPendingBilling struct {
 	// New durable relay jobs must never fall back to mutable legacy pricing.
 	DurableRelay   bool                  `json:"durable_relay,omitempty"`
+	FundingLeaseID string                `json:"funding_lease_id,omitempty"`
 	AgentPricing   *AgentBillingSnapshot `json:"agent_pricing,omitempty"`
 	WanUnitPrice   *float64              `json:"wan_unit_price,omitempty"`
 	UpstreamTaskID string                `json:"upstream_task_id,omitempty"`
@@ -492,6 +493,10 @@ func (s *OpenAIGatewayService) StoreGrokVideoPendingBilling(
 	payload, err := json.Marshal(pending)
 	if err != nil {
 		return err
+	}
+	// The team lease settles at completion; keep it open past this request.
+	if pending.FundingLeaseID != "" {
+		TeamRequestFromContext(ctx).Hold()
 	}
 	return s.cache.SetGrokVideoPendingBilling(ctx, key, payload, grokVideoPendingBillingTTL(s.cfg))
 }
@@ -1750,6 +1755,13 @@ func writeGrokMediaResponse(c *gin.Context, resp *http.Response, body []byte, fi
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
 		contentType = "application/json"
+	}
+	// This path writes an already-buffered body, including encoded bytes when
+	// present. Set its length after filtering upstream headers so a later Flush
+	// does not make clients wait for handler return to observe the end of JSON.
+	// Streaming content uses writeGrokMediaContentResponse instead.
+	if resp.StatusCode >= 200 && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
+		c.Header("Content-Length", strconv.Itoa(len(body)))
 	}
 	c.Data(resp.StatusCode, contentType, body)
 }
