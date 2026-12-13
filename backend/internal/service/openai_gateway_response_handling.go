@@ -696,6 +696,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			if responseID == "" {
 				responseID = extractOpenAIResponseIDFromJSONBytes(dataBytes)
+				// 流式场景下 response_id 在首个 SSE 事件即可被客户端观察到，
+				// 而 bindHTTPResponseAccount 需等整个流结束才写 Redis。
+				// 若客户端在流结束前发出下一轮续链请求，GetResponseAccount 尚未写入，
+				// 调度器跳过硬锁定分支，换账号导致上游缓存冷启动（缓存率 0%）。
+				// 在首次提取到 responseID 时立即异步写入绑定，消除竞态窗口。
+				if responseID != "" {
+					go s.bindHTTPResponseAccount(context.WithoutCancel(ctx), c, account, responseID)
+				}
 			}
 			forceFlushFailedEvent := false
 			if !capacityFailoverSuppressedLogged && account != nil && account.Platform == PlatformOpenAI &&
