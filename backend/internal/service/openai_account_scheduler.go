@@ -3309,12 +3309,6 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	stickyPreviousAccountID := int64(0)
 	if stickyWeighted && previousResponseCanMove && strings.TrimSpace(previousResponseID) != "" && platform == PlatformOpenAI {
 		stickyPreviousAccountID = s.ResolveAccountIDByPreviousResponseIDForScheduler(ctx, groupID, previousResponseID, requestedModel, excludedIDs, requiredCapability, requireCompact)
-		// 原账号仍然可用：关闭 PreviousResponseCanMove，让调度器硬锁定分支生效，
-		// 确保续链请求始终路由到同一账号以维持上游缓存命中。
-		// 解析失败（账号下线/过期）时保留 true，允许迁移到其他账号。
-		if stickyPreviousAccountID > 0 {
-			previousResponseCanMove = false
-		}
 	}
 
 	effort, effortScoped := observationEffort(ctx)
