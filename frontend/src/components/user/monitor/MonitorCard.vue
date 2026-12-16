@@ -41,7 +41,7 @@
     </div>
 
     <!-- Metrics -->
-    <!-- 与 V2 被动监控一致：缓存率 / 可用率 / 首 Token，均为同分组同模型近 1 小时真实流量 -->
+    <!-- 缓存率 / 首 Token：同分组同模型近 1 小时真实流量；可用率：主模型近 7 天探测可用率 -->
     <MonitorMetricPair :metrics="metrics" />
 
     <!-- 配额模式：最新用量/余额快照（服务端已按系统开关剥离，此处 flag 为纵深防御） -->
@@ -136,9 +136,11 @@ const cacheRate = computed<MetricDisplay>(() => {
   return { value: v.toFixed(1), unit: '%' }
 })
 
-const passiveAvailability = computed<MetricDisplay>(() => {
-  const v = finiteOrNull(props.item.passive_availability)
-  if (v === null) return emptyMetric()
+// 可用率取主模型近 7 天探测可用率（与后台「7 天可用率」列同源），
+// 尚无探测记录（primary_status 为空）时显示占位符。
+const availability7d = computed<MetricDisplay>(() => {
+  const v = finiteOrNull(props.item.availability_7d)
+  if (v === null || !props.item.primary_status) return emptyMetric()
   return {
     value: v.toFixed(1),
     unit: '%',
@@ -157,7 +159,7 @@ const firstToken = computed<MetricDisplay>(() => {
 
 const metrics = computed<MonitorMetricItem[]>(() => [
   { label: t('monitorCommon.cacheRate'), ...cacheRate.value },
-  { label: t('monitorCommon.passiveAvailability'), ...passiveAvailability.value },
+  { label: t('monitorCommon.passiveAvailability'), ...availability7d.value },
   { label: t('monitorCommon.firstToken'), ...firstToken.value },
 ])
 </script>

@@ -48,7 +48,7 @@ function metricTexts(item: UserMonitorView): string[] {
 describe('MonitorCard passive metrics', () => {
   it('shows cache rate, availability and first token in that order', () => {
     const cells = metricTexts(
-      makeItem({ cache_rate_5m: 86.04, passive_availability: 97.5, ttft_p50_ms: 1840 }),
+      makeItem({ cache_rate_5m: 86.04, availability_7d: 97.5, ttft_p50_ms: 1840 }),
     )
     expect(cells).toEqual([
       'monitorCommon.cacheRate 86.0%',
@@ -64,12 +64,17 @@ describe('MonitorCard passive metrics', () => {
   })
 
   it('renders placeholders without units when there is no traffic', () => {
-    const cells = metricTexts(makeItem({ cache_rate_5m: null, passive_availability: null, ttft_p50_ms: null }))
+    const cells = metricTexts(makeItem({ cache_rate_5m: null, primary_status: '', ttft_p50_ms: null }))
     expect(cells).toEqual([
       'monitorCommon.cacheRate -',
       'monitorCommon.passiveAvailability -',
       'monitorCommon.firstToken -',
     ])
+  })
+
+  it('uses the 7-day probe availability instead of the 1-hour passive rate', () => {
+    const cells = metricTexts(makeItem({ availability_7d: 83.33, passive_availability: 100 }))
+    expect(cells[1]).toBe('monitorCommon.passiveAvailability 83.3%')
   })
 
   it('keeps sub-second first token in milliseconds', () => {
@@ -86,7 +91,7 @@ describe('MonitorCard passive metrics', () => {
 
   it('colors only availability, like the V2 cards', () => {
     const wrapper = mount(MonitorCard, {
-      props: { item: makeItem({ cache_rate_5m: 30, passive_availability: 99, ttft_p50_ms: 45000 }), countdownSeconds: 0 },
+      props: { item: makeItem({ cache_rate_5m: 30, availability_7d: 99, ttft_p50_ms: 45000 }), countdownSeconds: 0 },
       global: { stubs: { MonitorTimeline: true, Icon: true } },
     })
     const values = wrapper.findAll('[data-testid="monitor-metric"] dd').map((d) => d.classes())
@@ -96,13 +101,13 @@ describe('MonitorCard passive metrics', () => {
   })
 
   it('stays green above the V2 warning threshold even when not near 100%', () => {
-    expect(availabilityClasses(makeItem({ passive_availability: 97 }))).toContain('text-emerald-600')
-    expect(availabilityClasses(makeItem({ passive_availability: 99.8 }))).toContain('text-emerald-600')
+    expect(availabilityClasses(makeItem({ availability_7d: 97 }))).toContain('text-emerald-600')
+    expect(availabilityClasses(makeItem({ availability_7d: 99.8 }))).toContain('text-emerald-600')
   })
 
   it('falls back to the neutral color instead of yellow or red when unhealthy', () => {
     for (const percent of [95, 94, 80, 0]) {
-      const classes = availabilityClasses(makeItem({ passive_availability: percent }))
+      const classes = availabilityClasses(makeItem({ availability_7d: percent }))
       expect(classes).toContain('text-gray-800')
       expect(classes).not.toContain('text-amber-600')
       expect(classes).not.toContain('text-red-600')
@@ -111,7 +116,7 @@ describe('MonitorCard passive metrics', () => {
 
   it('does not render the duplicated availability row below the metrics', () => {
     const wrapper = mount(MonitorCard, {
-      props: { item: makeItem({ passive_availability: 99.8 }), countdownSeconds: 0 },
+      props: { item: makeItem({ availability_7d: 99.8 }), countdownSeconds: 0 },
       global: { stubs: { MonitorTimeline: true, Icon: true } },
     })
     expect(wrapper.text()).not.toContain('monitorCommon.availabilityPrefix')
