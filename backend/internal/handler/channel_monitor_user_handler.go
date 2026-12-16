@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"context"
+	"log/slog"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -16,6 +19,12 @@ import (
 type ChannelMonitorUserHandler struct {
 	monitorService *service.ChannelMonitorService
 	settingService *service.SettingService
+	groupRates     channelMonitorUserGroupRates
+}
+
+// channelMonitorUserGroupRates 读取用户专属分组倍率（与 V3 状态页同源）。
+type channelMonitorUserGroupRates interface {
+	GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error)
 }
 
 // NewChannelMonitorUserHandler 创建 handler。
@@ -23,11 +32,16 @@ type ChannelMonitorUserHandler struct {
 func NewChannelMonitorUserHandler(
 	monitorService *service.ChannelMonitorService,
 	settingService *service.SettingService,
+	apiKeyService *service.APIKeyService,
 ) *ChannelMonitorUserHandler {
-	return &ChannelMonitorUserHandler{
+	h := &ChannelMonitorUserHandler{
 		monitorService: monitorService,
 		settingService: settingService,
 	}
+	if apiKeyService != nil {
+		h.groupRates = apiKeyService
+	}
+	return h
 }
 
 // featureEnabled 返回当前渠道监控功能是否开启。
@@ -63,6 +77,14 @@ type channelMonitorUserListItem struct {
 	Availability7d       float64                              `json:"availability_7d"`
 	ExtraModels          []dto.ChannelMonitorExtraModelStatus `json:"extra_models"`
 	Timeline             []channelMonitorUserTimelinePoint    `json:"timeline"`
+	// CacheRate5m 分组内主模型近 1 小时缓存率（0-100），无数据为 null。
+	CacheRate5m *float64 `json:"cache_rate_5m"`
+	// PassiveAvailability 同窗口真实流量可用率（0-100），无请求为 null。
+	PassiveAvailability *float64 `json:"passive_availability"`
+	// TTFTP50Ms 同窗口真实流量首 Token P50（毫秒），无样本为 null。
+	TTFTP50Ms *int64 `json:"ttft_p50_ms"`
+	// GroupRateMultiplier 探测 key 所属分组倍率；用户有专属倍率时显示专属值，无法解析分组为 null。
+	GroupRateMultiplier *float64 `json:"group_rate_multiplier"`
 	// LatestQuota 主模型最近配额快照；channel_monitor_show_quota=false 时
 	// 由 userMonitorViewToItem 的调用方传入 false 剥离（服务端脱敏，非仅前端隐藏）。
 	LatestQuota *domain.MonitorQuotaSnapshot `json:"latest_quota,omitempty"`
@@ -95,7 +117,7 @@ type channelMonitorUserModelStat struct {
 	AvgLatency7dMs  *int    `json:"avg_latency_7d_ms"`
 }
 
-func userMonitorViewToItem(v *service.UserMonitorView, includeQuota bool) channelMonitorUserListItem {
+func userMonitorViewToItem(v *service.UserMonitorView, includeQuota bool, userRates map[int64]float64) channelMonitorUserListItem {
 	extras := make([]dto.ChannelMonitorExtraModelStatus, 0, len(v.ExtraModels))
 	for _, e := range v.ExtraModels {
 		extras = append(extras, dto.ChannelMonitorExtraModelStatus{
@@ -125,6 +147,16 @@ func userMonitorViewToItem(v *service.UserMonitorView, includeQuota bool) channe
 		Availability7d:       v.Availability7d,
 		ExtraModels:          extras,
 		Timeline:             timeline,
+		CacheRate5m:          v.CacheRate5m,
+		PassiveAvailability:  v.PassiveAvailability,
+		TTFTP50Ms:            v.TTFTP50Ms,
+	}
+	if v.GroupRateMultiplier != nil {
+		rate := *v.GroupRateMultiplier
+		if custom, ok := userRates[v.GroupID]; ok && v.GroupID > 0 {
+			rate = custom
+		}
+		item.GroupRateMultiplier = &rate
 	}
 	if includeQuota {
 		item.LatestQuota = v.LatestQuota
@@ -168,9 +200,10 @@ func (h *ChannelMonitorUserHandler) List(c *gin.Context) {
 		return
 	}
 	includeQuota := h.quotaVisible(c)
+	userRates := h.userGroupRates(c)
 	items := make([]channelMonitorUserListItem, 0, len(views))
 	for _, v := range views {
-		items = append(items, userMonitorViewToItem(v, includeQuota))
+		items = append(items, userMonitorViewToItem(v, includeQuota, userRates))
 	}
 	response.Success(c, gin.H{"items": items})
 }
@@ -192,4 +225,21 @@ func (h *ChannelMonitorUserHandler) GetStatus(c *gin.Context) {
 		return
 	}
 	response.Success(c, userMonitorDetailToResponse(detail))
+}
+
+// userGroupRates 返回当前用户的专属分组倍率；读取失败只记日志并退回分组默认倍率。
+func (h *ChannelMonitorUserHandler) userGroupRates(c *gin.Context) map[int64]float64 {
+	if h.groupRates == nil {
+		return nil
+	}
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		return nil
+	}
+	rates, err := h.groupRates.GetUserGroupRates(c.Request.Context(), subject.UserID)
+	if err != nil {
+		slog.Warn("channel_monitor: load user group rates failed", "error", err)
+		return nil
+	}
+	return rates
 }

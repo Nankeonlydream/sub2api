@@ -79,6 +79,8 @@ export interface ChannelMonitor {
   extra_models: string[]
   group_name: string
   enabled: boolean
+  /** 手动排序，列表与用户端渠道状态页按 (sort_order, id) 升序 */
+  sort_order?: number
   interval_seconds: number
   /** 每次调度在 interval 基础上 ± [0, jitter] 的随机偏移（秒），0 = 固定间隔 */
   jitter_seconds: number
@@ -328,6 +330,13 @@ export async function del(id: number): Promise<void> {
 }
 
 /**
+ * Move a monitor one position up or down in the shared display order.
+ */
+export async function move(id: number, direction: 'up' | 'down'): Promise<void> {
+  await apiClient.post(`/admin/channel-monitors/${id}/move`, { direction })
+}
+
+/**
  * Trigger an immediate manual check for a channel monitor.
  * Returns the latest check results for primary + extra models.
  */
@@ -358,6 +367,7 @@ export const channelMonitorAPI = {
   update,
   del,
   runNow,
+  move,
   listHistory,
 }
 

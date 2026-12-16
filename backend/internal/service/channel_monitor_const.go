@@ -123,6 +123,9 @@ const (
 	// monitorTimelineMaxPoints 用户视图 timeline 每个监控最多返回的历史点数。
 	monitorTimelineMaxPoints = 60
 
+	// monitorCacheRateWindow 用户视图缓存率的统计窗口。
+	monitorCacheRateWindow = time.Hour
+
 	// monitorEndpointResolveTimeout validateEndpoint 解析 hostname 的最长耗时。
 	monitorEndpointResolveTimeout = 5 * time.Second
 

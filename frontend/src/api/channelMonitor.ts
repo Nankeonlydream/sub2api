@@ -33,6 +33,14 @@ export interface UserMonitorView {
   availability_7d: number
   extra_models: UserMonitorExtraModel[]
   timeline: MonitorTimelinePoint[]
+  /** 探测 key 所属分组内主模型近 1 小时缓存率（0-100），无数据为 null。 */
+  cache_rate_5m?: number | null
+  /** 同分组同模型近 1 小时真实请求可用率（0-100），无请求为 null。 */
+  passive_availability?: number | null
+  /** 同分组同模型近 1 小时真实请求首 Token P50（毫秒），无样本为 null。 */
+  ttft_p50_ms?: number | null
+  /** 探测 key 所属分组倍率（用户有专属倍率时为专属值），无法解析分组为 null。 */
+  group_rate_multiplier?: number | null
   /**
    * 主模型最近配额快照。仅当系统开启 channel_monitor_show_quota 时
    * 服务端才会下发（关闭时服务端已剥离，前端 flag 仅作纵深防御）。

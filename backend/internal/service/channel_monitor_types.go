@@ -45,6 +45,7 @@ type ChannelMonitor struct {
 	ExtraModels     []string
 	GroupName       string
 	Enabled         bool
+	SortOrder       int // 手动排序，列表按 (SortOrder, ID) 升序
 	IntervalSeconds int
 	JitterSeconds   int // 每次调度 ± [0, jitter] 的随机偏移（秒），0 = 固定间隔
 	LastCheckedAt   *time.Time
@@ -162,6 +163,17 @@ type UserMonitorView struct {
 	Availability7d       float64 // 0-100
 	ExtraModels          []ExtraModelStatus
 	Timeline             []UserMonitorTimelinePoint // 主模型最近 N 个历史点（按 checked_at DESC，最新在前）
+	// CacheRate5m 探测 key 所属分组内主模型近 1 小时真实流量的缓存率（0-100，按 token 加权）。
+	// nil 表示无法解析分组或窗口内没有可计算的请求。
+	CacheRate5m *float64
+	// PassiveAvailability 同窗口真实流量可用率（0-100）= 成功 / (成功 + 错误)；nil 表示窗口内无请求。
+	PassiveAvailability *float64
+	// TTFTP50Ms 同窗口真实流量首 Token P50（毫秒）；nil 表示无样本。
+	TTFTP50Ms *int64
+	// GroupID 探测 key 所属分组（0 = 无法解析）；仅供 handler 换算用户专属倍率，不序列化。
+	GroupID int64
+	// GroupRateMultiplier 探测 key 所属分组的默认倍率；nil 表示无法解析分组。
+	GroupRateMultiplier *float64
 	// LatestQuota 主模型最近一次配额快照；channel_monitor_show_quota=false
 	// 时由 handler 服务端剥离。
 	LatestQuota *domain.MonitorQuotaSnapshot
@@ -234,6 +246,26 @@ type ChannelMonitorLatest struct {
 	PingLatencyMs *int
 	CheckedAt     time.Time
 	Quota         *domain.MonitorQuotaSnapshot
+}
+
+// MonitorGroupStatsTarget 分组统计目标：用探测 key 定位分组，用主模型过滤用量。
+// APIKey 为解密后的明文，仅用于 repository 查询，不得序列化或记录日志。
+type MonitorGroupStatsTarget struct {
+	MonitorID int64
+	APIKey    string
+	Model     string
+}
+
+// MonitorGroupStats 探测 key 所属分组的信息 + 窗口内缓存 token 计数（比例由 service 计算）。
+// 只要 key 能解析到未删除的分组就会返回，窗口内无用量时 token 计数为 0。
+type MonitorGroupStats struct {
+	GroupID          int64
+	RateMultiplier   float64
+	CacheReadTokens  int64
+	PromptTokenTotal int64 // input + cache_creation + cache_read
+	SuccessRequests  int64
+	ErrorRequests    int64
+	TTFTP50Ms        *int64 // nil = 窗口内没有带首 Token 的成功请求
 }
 
 // ChannelMonitorAvailability 单个模型在某窗口内的可用率与平均延迟（用于 UserMonitorDetail 聚合）。

@@ -16,22 +16,21 @@
         <div class="text-base font-semibold truncate text-gray-900 dark:text-gray-100">
           {{ item.name }}
         </div>
-        <div class="mt-0.5 flex items-center gap-1.5 min-w-0">
+        <!-- 与 V2 卡片一致：平台、模型用同款小标签；倍率统一显示在分区标题 -->
+        <div class="mt-1 flex min-w-0 flex-wrap items-center gap-1 text-[10px]">
           <span
-            class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium flex-shrink-0"
+            class="rounded px-1.5 py-0.5 font-medium flex-shrink-0"
             :class="providerBadgeClass(item.provider)"
           >
             {{ providerLabel(item.provider) }}
           </span>
           <!-- 纯配额模式主模型是占位符 "quota"，展示层替换为本地化「配额」标签 -->
-          <span class="font-mono text-xs truncate text-gray-500 dark:text-gray-400">
-            {{ formatMonitorModel(item.primary_model) }}
-          </span>
           <span
-            v-if="item.group_name"
-            class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300 flex-shrink-0"
+            class="min-w-0 max-w-full truncate rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-500 dark:bg-dark-700 dark:text-gray-400"
+            :title="formatMonitorModel(item.primary_model)"
+            data-testid="monitor-card-model"
           >
-            {{ item.group_name }}
+            {{ formatMonitorModel(item.primary_model) }}
           </span>
         </div>
       </div>
@@ -44,16 +43,8 @@
     </div>
 
     <!-- Metrics -->
-    <MonitorMetricPair
-      primary-icon="bolt"
-      :primary-label="t('monitorCommon.dialogLatency')"
-      :primary-value="formatLatency(item.primary_latency_ms)"
-      primary-unit="ms"
-      secondary-icon="globe"
-      :secondary-label="t('monitorCommon.endpointPing')"
-      :secondary-value="formatLatency(item.primary_ping_latency_ms)"
-      secondary-unit="ms"
-    />
+    <!-- 与 V2 被动监控一致：缓存率 / 可用率 / 首 Token，均为同分组同模型近 1 小时真实流量 -->
+    <MonitorMetricPair :metrics="metrics" />
 
     <!-- 配额模式：最新用量/余额快照（服务端已按系统开关剥离，此处 flag 为纵深防御） -->
     <MonitorQuotaView v-if="quotaVisible" :snapshot="item.latest_quota" class="mt-2" />
@@ -85,8 +76,9 @@ import {
   providerGradient,
 } from '@/composables/useChannelMonitorFormat'
 import { isChannelMonitorQuotaVisible } from '@/utils/featureFlags'
+import { LATENCY_TEXT_CLASSES, type LatencySeverity } from '@/utils/latencyHealth'
 import ProviderIcon from './ProviderIcon.vue'
-import MonitorMetricPair from './MonitorMetricPair.vue'
+import MonitorMetricPair, { type MonitorMetricItem } from './MonitorMetricPair.vue'
 import MonitorAvailabilityRow from './MonitorAvailabilityRow.vue'
 import MonitorTimeline from './MonitorTimeline.vue'
 import MonitorQuotaView from '@/components/common/MonitorQuotaView.vue'
@@ -122,7 +114,6 @@ const {
   statusBadgeClass,
   providerLabel,
   providerBadgeClass,
-  formatLatency,
   formatMonitorModel,
 } = useChannelMonitorFormat()
 
@@ -138,6 +129,52 @@ const availabilityLabel = computed(() => {
   const win = t(`channelStatus.windowTab.${props.window}`)
   return `${t('monitorCommon.availabilityPrefix')} · ${win}`
 })
+
+type MetricDisplay = Omit<MonitorMetricItem, 'label'>
+
+function finiteOrNull(v: number | null | undefined): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+}
+
+function emptyMetric(): MetricDisplay {
+  return { value: t('monitorCommon.latencyEmpty'), unit: '' }
+}
+
+// 可用率分档：99% 及以上正常，95-99 偏低，90-95 较差，90 以下严重。
+function availabilitySeverity(percent: number): LatencySeverity {
+  if (percent >= 99) return 'good'
+  if (percent >= 95) return 'warn'
+  if (percent >= 90) return 'slow'
+  return 'critical'
+}
+
+// 与 V2 被动监控卡片一致：缓存率、首 Token 用中性色，只有可用率按健康度着色。
+const cacheRate = computed<MetricDisplay>(() => {
+  const v = finiteOrNull(props.item.cache_rate_5m)
+  if (v === null) return emptyMetric()
+  return { value: v.toFixed(1), unit: '%' }
+})
+
+const passiveAvailability = computed<MetricDisplay>(() => {
+  const v = finiteOrNull(props.item.passive_availability)
+  if (v === null) return emptyMetric()
+  return { value: v.toFixed(1), unit: '%', valueClass: LATENCY_TEXT_CLASSES[availabilitySeverity(v)] }
+})
+
+// 与 V2 一致：1s 以上显示秒（保留 1 位），否则显示毫秒。
+const firstToken = computed<MetricDisplay>(() => {
+  const v = finiteOrNull(props.item.ttft_p50_ms)
+  if (v === null) return emptyMetric()
+  return v >= 1000
+    ? { value: (v / 1000).toFixed(1), unit: 's' }
+    : { value: String(Math.round(v)), unit: 'ms' }
+})
+
+const metrics = computed<MonitorMetricItem[]>(() => [
+  { label: t('monitorCommon.cacheRate'), ...cacheRate.value },
+  { label: t('monitorCommon.passiveAvailability'), ...passiveAvailability.value },
+  { label: t('monitorCommon.firstToken'), ...firstToken.value },
+])
 
 const extraModelsCountLabel = computed(() => {
   const count = props.item.extra_models?.length ?? 0

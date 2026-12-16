@@ -100,6 +100,7 @@ type channelMonitorResponse struct {
 	ExtraModels         []string                             `json:"extra_models"`
 	GroupName           string                               `json:"group_name"`
 	Enabled             bool                                 `json:"enabled"`
+	SortOrder           int                                  `json:"sort_order"`
 	IntervalSeconds     int                                  `json:"interval_seconds"`
 	JitterSeconds       int                                  `json:"jitter_seconds"`
 	LastCheckedAt       *string                              `json:"last_checked_at"`
@@ -177,6 +178,7 @@ func channelMonitorToResponse(m *service.ChannelMonitor) *channelMonitorResponse
 		ExtraModels:         extras,
 		GroupName:           m.GroupName,
 		Enabled:             m.Enabled,
+		SortOrder:           m.SortOrder,
 		IntervalSeconds:     m.IntervalSeconds,
 		JitterSeconds:       m.JitterSeconds,
 		CreatedBy:           m.CreatedBy,
@@ -471,6 +473,26 @@ func (h *ChannelMonitorHandler) Delete(c *gin.Context) {
 		return
 	}
 	if err := h.monitorService.Delete(c.Request.Context(), id); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, nil)
+}
+
+// Move POST /api/v1/admin/channel-monitors/:id/move  body: {"direction":"up"|"down"}
+func (h *ChannelMonitorHandler) Move(c *gin.Context) {
+	id, ok := ParseChannelMonitorID(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Direction string `json:"direction" binding:"required,oneof=up down"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "direction must be up or down")
+		return
+	}
+	if err := h.monitorService.Move(c.Request.Context(), id, req.Direction == "up"); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

@@ -83,6 +83,9 @@ func (ChannelMonitor) Fields() []ent.Field {
 			MaxLen(100),
 		field.Bool("enabled").
 			Default(true),
+		// sort_order: 管理端手动排序，用户端 V1 卡片按 (sort_order, id) 升序展示。
+		field.Int("sort_order").
+			Default(0),
 		field.Int("interval_seconds").
 			Range(15, 3600),
 		field.Int("jitter_seconds").
@@ -137,6 +140,7 @@ func (ChannelMonitor) Indexes() []ent.Index {
 		index.Fields("provider"),
 		index.Fields("provider", "api_mode"),
 		index.Fields("group_name"),
+		index.Fields("sort_order"),
 		index.Fields("template_id"),
 		index.Fields("account_id"),
 	}

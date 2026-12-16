@@ -26,6 +26,8 @@ type ChannelMonitorRepository interface {
 	Delete(ctx context.Context, id int64) error
 	List(ctx context.Context, params ChannelMonitorListParams) ([]*ChannelMonitor, int64, error)
 	FindByDuplicateOperationID(ctx context.Context, operationID string) (*ChannelMonitor, error)
+	// Move 在全局顺序 (sort_order, id) 中上移/下移一位；已在边界时 no-op。
+	Move(ctx context.Context, id int64, up bool) error
 
 	// 调度器辅助
 	ListEnabled(ctx context.Context) ([]*ChannelMonitor, error)
@@ -46,6 +48,9 @@ type ChannelMonitorRepository interface {
 	// ListRecentHistoryForMonitors 批量取多个 monitor 各自主模型（primaryModels[monitorID]）最近 perMonitorLimit 条历史。
 	// 返回的 entry 已按 checked_at DESC 排序（最新在前），不含 message 字段。
 	ListRecentHistoryForMonitors(ctx context.Context, ids []int64, primaryModels map[int64]string, perMonitorLimit int) (map[int64][]*ChannelMonitorHistoryEntry, error)
+	// ComputeGroupStats 按探测 key 所属分组 + 模型聚合 since 之后的成功用量缓存 token，
+	// 排除探测 key 自身的请求。无法解析分组或无用量的监控不出现在结果中。
+	ComputeGroupStats(ctx context.Context, targets []MonitorGroupStatsTarget, since time.Time) (map[int64]MonitorGroupStats, error)
 
 	// ---------- 聚合维护（OpsCleanupService 调用） ----------
 
@@ -574,6 +579,11 @@ func (s *ChannelMonitorService) Delete(ctx context.Context, id int64) error {
 		s.scheduler.Unschedule(id)
 	}
 	return nil
+}
+
+// Move 调整监控显示顺序（管理端列表与用户端渠道状态页共用）。
+func (s *ChannelMonitorService) Move(ctx context.Context, id int64, up bool) error {
+	return s.repo.Move(ctx, id, up)
 }
 
 // ListHistory 列出某个监控最近的检测历史。

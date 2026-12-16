@@ -96,6 +96,38 @@
 
       <template #table>
         <DataTable :columns="columns" :data="monitors" :loading="loading">
+          <template #cell-order="{ row }">
+            <div class="flex items-center gap-0.5">
+              <button
+                type="button"
+                class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary-600 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-dark-700"
+                :title="t('admin.channelMonitor.moveUp')"
+                :aria-label="t('admin.channelMonitor.moveUp')"
+                :disabled="movingId !== null || isFirstRow(row)"
+                data-testid="monitor-move-up"
+                @click="handleMove(row, 'up')"
+              >
+                <Icon name="arrowUp" size="xs" />
+              </button>
+              <button
+                type="button"
+                class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary-600 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-dark-700"
+                :title="t('admin.channelMonitor.moveDown')"
+                :aria-label="t('admin.channelMonitor.moveDown')"
+                :disabled="movingId !== null || isLastRow(row)"
+                data-testid="monitor-move-down"
+                @click="handleMove(row, 'down')"
+              >
+                <Icon name="arrowDown" size="xs" />
+              </button>
+            </div>
+          </template>
+
+          <template #cell-group_name="{ value }">
+            <span v-if="value" class="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300">{{ value }}</span>
+            <span v-else class="text-xs text-gray-400">-</span>
+          </template>
+
           <template #cell-name="{ row, value }">
             <div class="flex items-center gap-1.5">
               <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
@@ -283,6 +315,7 @@ const {
 const monitors = ref<ChannelMonitor[]>([])
 const loading = ref(false)
 const runningId = ref<number | null>(null)
+const movingId = ref<number | null>(null)
 const searchQuery = ref('')
 const providerFilter = ref<Provider | ''>('')
 const enabledFilter = ref<'' | 'true' | 'false'>('')
@@ -301,7 +334,9 @@ let abortController: AbortController | null = null
 let searchTimeout: ReturnType<typeof setTimeout> | null = null
 
 const columns = computed<Column[]>(() => [
+  { key: 'order', label: t('admin.channelMonitor.columns.order'), sortable: false },
   { key: 'name', label: t('admin.channelMonitor.columns.name'), sortable: false },
+  { key: 'group_name', label: t('admin.channelMonitor.columns.groupName'), sortable: false },
   { key: 'provider', label: t('admin.channelMonitor.columns.provider'), sortable: false },
   { key: 'primary_model', label: t('admin.channelMonitor.columns.primaryModel'), sortable: false },
   { key: 'availability_7d', label: t('admin.channelMonitor.columns.availability7d'), sortable: false },
@@ -408,6 +443,37 @@ async function handleRunNow(row: ChannelMonitor) {
     appStore.showError(extractApiErrorMessage(err, t('admin.channelMonitor.runFailed')))
   } finally {
     runningId.value = null
+  }
+}
+
+// 排序是全局的 (sort_order, id)；筛选/分页时只能判断本页边界，跨页边界交给后端 no-op。
+const hasListFilter = computed(
+  () => !!searchQuery.value.trim() || !!providerFilter.value || !!enabledFilter.value,
+)
+
+function isFirstRow(row: ChannelMonitor) {
+  return !hasListFilter.value && pagination.page === 1 && monitors.value[0]?.id === row.id
+}
+
+function isLastRow(row: ChannelMonitor) {
+  const lastPage = Math.max(1, Math.ceil(pagination.total / pagination.page_size))
+  return (
+    !hasListFilter.value &&
+    pagination.page === lastPage &&
+    monitors.value[monitors.value.length - 1]?.id === row.id
+  )
+}
+
+async function handleMove(row: ChannelMonitor, direction: 'up' | 'down') {
+  if (movingId.value !== null) return
+  movingId.value = row.id
+  try {
+    await adminAPI.channelMonitor.move(row.id, direction)
+    await reload()
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, t('admin.channelMonitor.moveFailed')))
+  } finally {
+    movingId.value = null
   }
 }
 

@@ -39,6 +39,9 @@ func NewChannelMonitorRepository(client *dbent.Client, db *sql.DB) service.Chann
 
 func (r *channelMonitorRepository) Create(ctx context.Context, m *service.ChannelMonitor) error {
 	client := clientFromContext(ctx, r.client)
+	if m.SortOrder <= 0 {
+		m.SortOrder = r.nextSortOrder(ctx)
+	}
 	builder := client.ChannelMonitor.Create().
 		SetName(m.Name).
 		SetProvider(channelmonitor.Provider(m.Provider)).
@@ -50,6 +53,7 @@ func (r *channelMonitorRepository) Create(ctx context.Context, m *service.Channe
 		SetExtraModels(emptySliceIfNil(m.ExtraModels)).
 		SetGroupName(m.GroupName).
 		SetEnabled(m.Enabled).
+		SetSortOrder(m.SortOrder).
 		SetIntervalSeconds(m.IntervalSeconds).
 		SetJitterSeconds(m.JitterSeconds).
 		SetCreatedBy(m.CreatedBy).
@@ -191,7 +195,7 @@ func (r *channelMonitorRepository) List(ctx context.Context, params service.Chan
 	}
 
 	rows, err := q.
-		Order(dbent.Desc(channelmonitor.FieldID)).
+		Order(dbent.Asc(channelmonitor.FieldSortOrder), dbent.Asc(channelmonitor.FieldID)).
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		All(ctx)
@@ -206,11 +210,83 @@ func (r *channelMonitorRepository) List(ctx context.Context, params service.Chan
 	return out, int64(total), nil
 }
 
+// nextSortOrder 新建监控排在末尾；查询失败时退回 0（排在最前，不阻断创建）。
+func (r *channelMonitorRepository) nextSortOrder(ctx context.Context) int {
+	var next int
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM channel_monitors`).Scan(&next); err != nil {
+		return 0
+	}
+	return next
+}
+
+// Move 把监控在全局顺序 (sort_order, id) 中上移/下移一位。
+// 监控数量很少，直接在事务里按当前顺序重排为 1..N，顺带消除并列值。
+// 已在顶部/底部时为 no-op。
+func (r *channelMonitorRepository) Move(ctx context.Context, id int64, up bool) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin move monitor: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM channel_monitors ORDER BY sort_order, id FOR UPDATE`)
+	if err != nil {
+		return fmt.Errorf("lock monitors for move: %w", err)
+	}
+	ids := make([]int64, 0, 32)
+	for rows.Next() {
+		var rowID int64
+		if err := rows.Scan(&rowID); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan monitor id: %w", err)
+		}
+		ids = append(ids, rowID)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	pos := -1
+	for i, rowID := range ids {
+		if rowID == id {
+			pos = i
+			break
+		}
+	}
+	if pos < 0 {
+		return service.ErrChannelMonitorNotFound
+	}
+	target := pos + 1
+	if up {
+		target = pos - 1
+	}
+	if target >= 0 && target < len(ids) {
+		ids[pos], ids[target] = ids[target], ids[pos]
+	}
+
+	positions := make([]int64, len(ids))
+	for i := range ids {
+		positions[i] = int64(i + 1)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE channel_monitors m SET sort_order = o.pos
+		FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::bigint[]) AS pos) o
+		WHERE m.id = o.id AND m.sort_order <> o.pos`,
+		pq.Array(ids), pq.Array(positions)); err != nil {
+		return fmt.Errorf("reorder monitors: %w", err)
+	}
+	return tx.Commit()
+}
+
 // ---------- 调度器辅助 ----------
 
 func (r *channelMonitorRepository) ListEnabled(ctx context.Context) ([]*service.ChannelMonitor, error) {
 	rows, err := r.client.ChannelMonitor.Query().
 		Where(channelmonitor.EnabledEQ(true)).
+		Order(dbent.Asc(channelmonitor.FieldSortOrder), dbent.Asc(channelmonitor.FieldID)).
 		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list enabled monitors: %w", err)
@@ -522,6 +598,111 @@ func (r *channelMonitorRepository) ListRecentHistoryForMonitors(
 	return out, nil
 }
 
+// channelMonitorGroupStatsSQL 按 (分组, 主模型) 统计真实流量，口径与 V2 被动监控一致：
+//   - 成功请求：usage_logs 成功行按 request_id 去重，排除 request_type 4/6（与 V2 success_requests 相同）
+//   - 错误请求：ops_error_logs 按 request_id 去重，排除 count_tokens 与客户端自身原因的拒绝
+//   - 首 Token：成功行 first_token_ms 的 P50
+//
+// 探测 key 自身的请求两侧都排除。用 LATERAL 分别聚合，避免用量行与错误行 JOIN 后互相放大。
+var channelMonitorGroupStatsSQL = `
+	WITH targets AS (
+	    SELECT unnest($1::bigint[]) AS monitor_id,
+	           unnest($2::text[])   AS api_key,
+	           unnest($3::text[])   AS model
+	),
+	resolved AS (
+	    SELECT t.monitor_id, t.model, k.id AS key_id, k.group_id,
+	           COALESCE(g.rate_multiplier, 1)::float8 AS rate_multiplier
+	    FROM targets t
+	    JOIN api_keys k ON k.key = t.api_key AND k.deleted_at IS NULL
+	    JOIN groups g ON g.id = k.group_id AND g.deleted_at IS NULL
+	)
+	SELECT r.monitor_id, r.group_id, r.rate_multiplier,
+	       COALESCE(u.cache_read, 0), COALESCE(u.prompt_total, 0),
+	       COALESCE(u.success_requests, 0), COALESCE(e.error_requests, 0), u.ttft_p50
+	FROM resolved r
+	LEFT JOIN LATERAL (
+	    SELECT SUM(ul.cache_read_tokens::bigint) AS cache_read,
+	           SUM(ul.input_tokens::bigint + ul.cache_creation_tokens::bigint + ul.cache_read_tokens::bigint) AS prompt_total,
+	           COUNT(DISTINCT COALESCE(NULLIF(ul.request_id, ''), 'usage:' || ul.id::text))
+	             FILTER (WHERE COALESCE(ul.request_type, 0) NOT IN (4, 6)) AS success_requests,
+	           percentile_cont(0.5) WITHIN GROUP (ORDER BY ul.first_token_ms)
+	             FILTER (WHERE ul.first_token_ms IS NOT NULL AND ul.first_token_ms >= 0) AS ttft_p50
+	    FROM usage_logs ul
+	    WHERE ul.group_id = r.group_id
+	      AND ul.created_at >= $4
+	      AND ul.api_key_id <> r.key_id
+	      AND ` + channelMonitorV2ModelSQL + ` = r.model
+	      AND ` + usageLogSuccessFilterUL + `
+	) u ON TRUE
+	LEFT JOIN LATERAL (
+	    SELECT COUNT(DISTINCT COALESCE(NULLIF(oe.request_id, ''), 'error:' || oe.id::text)) AS error_requests
+	    FROM ops_error_logs oe
+	    WHERE oe.group_id = r.group_id
+	      AND oe.created_at >= $4
+	      AND oe.api_key_id IS DISTINCT FROM r.key_id
+	      AND COALESCE(NULLIF(TRIM(oe.requested_model), ''), NULLIF(TRIM(oe.model), ''), 'unknown') = r.model
+	      AND NOT oe.is_count_tokens
+	      AND (COALESCE(oe.status_code, 0) >= 400 OR oe.error_type IN ('cyber_policy', 'transport_error'))
+	      AND NOT ` + opsClientRejectionSQL("oe") + `
+	) e ON TRUE
+`
+
+// ComputeGroupStats 用探测 key 反查分组（含默认倍率），再按 (分组, 主模型) 聚合 since 之后的
+// 真实流量：缓存 token、成功/错误请求数、首 Token P50。
+// 探测 key 自身的请求被排除（探测请求极短且无缓存，会拉低比例）。
+// key 不属于本站（或已删除 / 未绑定分组 / 分组已删除）的监控不出现在结果中；
+// 能解析分组但窗口内无用量时返回 token 计数 0。
+// 用量侧走 idx_usage_logs_group_created_at_not_null (group_id, created_at)。
+func (r *channelMonitorRepository) ComputeGroupStats(
+	ctx context.Context,
+	targets []service.MonitorGroupStatsTarget,
+	since time.Time,
+) (map[int64]service.MonitorGroupStats, error) {
+	out := make(map[int64]service.MonitorGroupStats, len(targets))
+	ids := make([]int64, 0, len(targets))
+	keys := make([]string, 0, len(targets))
+	models := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if strings.TrimSpace(t.APIKey) == "" || strings.TrimSpace(t.Model) == "" {
+			continue
+		}
+		ids = append(ids, t.MonitorID)
+		keys = append(keys, t.APIKey)
+		models = append(models, strings.TrimSpace(t.Model))
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx, channelMonitorGroupStatsSQL, pq.Array(ids), pq.Array(keys), pq.Array(models), since.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("query monitor group stats: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var monitorID int64
+		var stats service.MonitorGroupStats
+		var ttft sql.NullFloat64
+		if err := rows.Scan(
+			&monitorID, &stats.GroupID, &stats.RateMultiplier,
+			&stats.CacheReadTokens, &stats.PromptTokenTotal,
+			&stats.SuccessRequests, &stats.ErrorRequests, &ttft,
+		); err != nil {
+			return nil, fmt.Errorf("scan monitor group stats row: %w", err)
+		}
+		if ttft.Valid {
+			ms := int64(ttft.Float64 + 0.5)
+			stats.TTFTP50Ms = &ms
+		}
+		out[monitorID] = stats
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // buildMonitorModelPairs 基于 ids 过滤出有效的 (monitor_id, model) 对，model 为空时跳过。
 // 保证两个数组长度一致且一一对应，供 unnest 展开。
 func buildMonitorModelPairs(ids []int64, primaryModels map[int64]string) ([]int64, []string) {
@@ -783,6 +964,7 @@ func entToServiceMonitor(row *dbent.ChannelMonitor) *service.ChannelMonitor {
 		ExtraModels:          extras,
 		GroupName:            row.GroupName,
 		Enabled:              row.Enabled,
+		SortOrder:            row.SortOrder,
 		IntervalSeconds:      row.IntervalSeconds,
 		JitterSeconds:        row.JitterSeconds,
 		LastCheckedAt:        row.LastCheckedAt,

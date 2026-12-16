@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // 渠道监控聚合层：把 latest + availability 拼成 admin/user 视图所需的 summary / detail。
@@ -68,13 +69,73 @@ func (s *ChannelMonitorService) ListUserView(ctx context.Context) ([]*UserMonito
 	summaries := s.BatchMonitorStatusSummary(ctx, ids, primaryByID, extrasByID)
 	latestMap := s.batchLatest(ctx, ids)
 	timelineMap := s.batchTimeline(ctx, ids, primaryByID)
+	groupStats := s.batchGroupStats(ctx, monitors)
 
 	views := make([]*UserMonitorView, 0, len(monitors))
 	for _, m := range monitors {
 		primaryLatest := pickLatest(latestMap[m.ID], m.PrimaryModel)
-		views = append(views, buildUserViewFromSummary(m, summaries[m.ID], primaryLatest, timelineMap[m.ID]))
+		view := buildUserViewFromSummary(m, summaries[m.ID], primaryLatest, timelineMap[m.ID])
+		if stats, ok := groupStats[m.ID]; ok {
+			view.CacheRate5m = cacheRatePercent(stats)
+			view.PassiveAvailability = passiveAvailabilityPercent(stats)
+			view.TTFTP50Ms = stats.TTFTP50Ms
+			view.GroupID = stats.GroupID
+			rate := stats.RateMultiplier
+			view.GroupRateMultiplier = &rate
+		}
+		views = append(views, view)
 	}
 	return views, nil
+}
+
+// batchGroupStats 批量解析每个监控探测 key 所属分组（默认倍率）及「分组 + 主模型」近 1 小时缓存 token。
+// 失败仅日志，返回空 map（卡片显示 "-"），不阻断列表渲染。
+func (s *ChannelMonitorService) batchGroupStats(ctx context.Context, monitors []*ChannelMonitor) map[int64]MonitorGroupStats {
+	targets := make([]MonitorGroupStatsTarget, 0, len(monitors))
+	for _, m := range monitors {
+		if m == nil || m.APIKey == "" || m.PrimaryModel == "" || s.encryptor == nil {
+			continue
+		}
+		plain, err := s.encryptor.Decrypt(m.APIKey)
+		if err != nil || plain == "" {
+			continue
+		}
+		targets = append(targets, MonitorGroupStatsTarget{MonitorID: m.ID, APIKey: plain, Model: m.PrimaryModel})
+	}
+	if len(targets) == 0 {
+		return map[int64]MonitorGroupStats{}
+	}
+	rates, err := s.repo.ComputeGroupStats(ctx, targets, time.Now().Add(-monitorCacheRateWindow))
+	if err != nil {
+		slog.Warn("channel_monitor: user view batch group stats failed", "error", err)
+		return map[int64]MonitorGroupStats{}
+	}
+	return rates
+}
+
+// cacheRatePercent cache_read / (input + cache_creation + cache_read) × 100；分母为 0 返回 nil。
+func cacheRatePercent(r MonitorGroupStats) *float64 {
+	if r.PromptTokenTotal <= 0 || r.CacheReadTokens < 0 {
+		return nil
+	}
+	pct := float64(r.CacheReadTokens) / float64(r.PromptTokenTotal) * 100
+	if pct > 100 {
+		pct = 100
+	}
+	return &pct
+}
+
+// passiveAvailabilityPercent 成功 / (成功 + 错误) × 100；窗口内无请求返回 nil。
+func passiveAvailabilityPercent(r MonitorGroupStats) *float64 {
+	if r.SuccessRequests < 0 || r.ErrorRequests < 0 {
+		return nil
+	}
+	total := r.SuccessRequests + r.ErrorRequests
+	if total == 0 {
+		return nil
+	}
+	pct := float64(r.SuccessRequests) / float64(total) * 100
+	return &pct
 }
 
 // collectMonitorIndexes 把 monitors 列表按 ID 展开为聚合查询所需的三个索引结构。
