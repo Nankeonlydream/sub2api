@@ -39,11 +39,10 @@ function makeItem(overrides: Partial<UserMonitorView> = {}): UserMonitorView {
 
 function mountGrid(items: UserMonitorView[]) {
   return mount(MonitorCardGrid, {
-    props: { items, window: '7d', countdownSeconds: 0, loading: false, detailCache: {} },
+    props: { items, countdownSeconds: 0, loading: false },
     global: {
       stubs: {
         MonitorMetricPair: true,
-        MonitorAvailabilityRow: true,
         MonitorTimeline: true,
       },
     },

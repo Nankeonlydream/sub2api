@@ -41,14 +41,11 @@ function mountCard(item: UserMonitorView) {
   return mount(MonitorCard, {
     props: {
       item,
-      window: '7d',
-      availabilityValue: 100,
       countdownSeconds: 0,
     },
     global: {
       stubs: {
         MonitorMetricPair: true,
-        MonitorAvailabilityRow: true,
         MonitorTimeline: true,
       },
     },
@@ -89,15 +86,17 @@ describe('MonitorCard quota snapshot visibility', () => {
     expect(wrapper.find('[data-testid="monitor-quota-view"]').exists()).toBe(false)
   })
 
-  // 占位符 "quota" 是主模型存储值，不得作为假模型名直接透出到用户端。
-  it('shows the localized quota label instead of the raw placeholder model', () => {
-    const wrapper = mountCard(makeItem())
-    expect(wrapper.text()).toContain('monitorCommon.checkMode.quota')
+  // 卡片不再展示模型名：主模型（含 "quota" 占位符）都不透出到用户端。
+  it('never renders the model name on the card', () => {
+    expect(mountCard(makeItem()).text()).not.toContain('monitorCommon.checkMode.quota')
+    const probe = mountCard(makeItem({ primary_model: 'claude-sonnet-4-5' }))
+    expect(probe.text()).not.toContain('claude-sonnet-4-5')
+    expect(probe.find('[data-testid="monitor-card-model"]').exists()).toBe(false)
   })
 
-  it('keeps the real model name for probe monitors', () => {
-    const wrapper = mountCard(makeItem({ primary_model: 'claude-sonnet-4-5' }))
-    expect(wrapper.text()).toContain('claude-sonnet-4-5')
-    expect(wrapper.text()).not.toContain('monitorCommon.checkMode.quota')
+  it('shows the group multiplier badge next to the provider', () => {
+    const wrapper = mountCard(makeItem({ group_rate_multiplier: 0.035 }))
+    expect(wrapper.text()).toContain('monitorCommon.groupMultiplier')
+    expect(wrapper.text()).toContain('0.035x')
   })
 })

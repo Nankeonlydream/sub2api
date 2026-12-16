@@ -71,8 +71,6 @@
             v-for="item in section.items"
             :key="item.id"
             :item="item"
-            :window="window"
-            :availability-value="resolveAvailability(item)"
             :countdown-seconds="countdownSeconds"
             @click="emit('cardClick', item)"
           />
@@ -85,7 +83,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { UserMonitorView, UserMonitorDetail } from '@/api/channelMonitor'
+import type { UserMonitorView } from '@/api/channelMonitor'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { formatMultiplier } from '@/utils/formatters'
@@ -94,10 +92,8 @@ import ProviderIcon from './ProviderIcon.vue'
 
 const props = defineProps<{
   items: UserMonitorView[]
-  window: '7d' | '15d' | '30d'
   countdownSeconds: number
   loading: boolean
-  detailCache: Record<number, UserMonitorDetail>
 }>()
 
 const emit = defineEmits<{
@@ -160,15 +156,4 @@ const sections = computed<MonitorSection[]>(() => {
 const showSectionHeaders = computed(
   () => sections.value.length > 1 || sections.value.some((s) => s.key.startsWith('group:'))
 )
-
-function resolveAvailability(item: UserMonitorView): number | null {
-  if (props.window === '7d') {
-    return item.availability_7d ?? null
-  }
-  const detail = props.detailCache[item.id]
-  if (!detail) return null
-  const primary = detail.models.find(m => m.model === item.primary_model)
-  if (!primary) return null
-  return props.window === '15d' ? primary.availability_15d ?? null : primary.availability_30d ?? null
-}
 </script>

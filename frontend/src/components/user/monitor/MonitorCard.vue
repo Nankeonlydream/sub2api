@@ -1,7 +1,7 @@
 <template>
   <button
     type="button"
-    class="group text-left p-5 rounded-2xl min-h-[280px] w-full bg-white/70 backdrop-blur-xl border border-gray-200/80 shadow-card dark:bg-dark-800/60 dark:border-dark-700/70 hover:-translate-y-1 hover:shadow-card-hover dark:hover:border-primary-500/30 hover:border-gray-300 transition-all duration-300 ease-out flex flex-col"
+    class="group text-left p-5 rounded-2xl w-full bg-white/70 backdrop-blur-xl border border-gray-200/80 shadow-card dark:bg-dark-800/60 dark:border-dark-700/70 hover:-translate-y-1 hover:shadow-card-hover dark:hover:border-primary-500/30 hover:border-gray-300 transition-all duration-300 ease-out flex flex-col"
     @click="emit('click')"
   >
     <!-- Header: icon + name/model + status chip -->
@@ -16,7 +16,7 @@
         <div class="text-base font-semibold truncate text-gray-900 dark:text-gray-100">
           {{ item.name }}
         </div>
-        <!-- 与 V2 卡片一致：平台、模型用同款小标签；倍率统一显示在分区标题 -->
+        <!-- 平台标签 + 分组倍率 -->
         <div class="mt-1 flex min-w-0 flex-wrap items-center gap-1 text-[10px]">
           <span
             class="rounded px-1.5 py-0.5 font-medium flex-shrink-0"
@@ -24,13 +24,11 @@
           >
             {{ providerLabel(item.provider) }}
           </span>
-          <!-- 纯配额模式主模型是占位符 "quota"，展示层替换为本地化「配额」标签 -->
           <span
-            class="min-w-0 max-w-full truncate rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-500 dark:bg-dark-700 dark:text-gray-400"
-            :title="formatMonitorModel(item.primary_model)"
-            data-testid="monitor-card-model"
+            v-if="item.group_rate_multiplier != null"
+            class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-500 dark:bg-dark-700 dark:text-gray-400"
           >
-            {{ formatMonitorModel(item.primary_model) }}
+            {{ t('monitorCommon.groupMultiplier') }} {{ formatMultiplier(item.group_rate_multiplier) }}x
           </span>
         </div>
       </div>
@@ -49,19 +47,10 @@
     <!-- 配额模式：最新用量/余额快照（服务端已按系统开关剥离，此处 flag 为纵深防御） -->
     <MonitorQuotaView v-if="quotaVisible" :snapshot="item.latest_quota" class="mt-2" />
 
-    <!-- Divider -->
-    <div class="mt-4 border-t border-gray-100 dark:border-dark-700/60"></div>
-
-    <!-- Availability row -->
-    <MonitorAvailabilityRow
-      :window-label="availabilityLabel"
-      :value="availabilityValue"
-      :samples-label="extraModelsCountLabel"
-    />
-
     <!-- Timeline -->
     <MonitorTimeline
       :buckets="item.timeline"
+      :length="18"
       :countdown-seconds="countdownSeconds"
     />
   </button>
@@ -76,10 +65,9 @@ import {
   providerGradient,
 } from '@/composables/useChannelMonitorFormat'
 import { isChannelMonitorQuotaVisible } from '@/utils/featureFlags'
-import { LATENCY_TEXT_CLASSES, type LatencySeverity } from '@/utils/latencyHealth'
+import { formatMultiplier } from '@/utils/formatters'
 import ProviderIcon from './ProviderIcon.vue'
 import MonitorMetricPair, { type MonitorMetricItem } from './MonitorMetricPair.vue'
-import MonitorAvailabilityRow from './MonitorAvailabilityRow.vue'
 import MonitorTimeline from './MonitorTimeline.vue'
 import MonitorQuotaView from '@/components/common/MonitorQuotaView.vue'
 
@@ -99,8 +87,6 @@ const PROVIDER_TINT: Record<string, string> = {
 
 const props = defineProps<{
   item: UserMonitorView
-  window: '7d' | '15d' | '30d'
-  availabilityValue: number | null
   countdownSeconds: number
 }>()
 
@@ -114,7 +100,6 @@ const {
   statusBadgeClass,
   providerLabel,
   providerBadgeClass,
-  formatMonitorModel,
 } = useChannelMonitorFormat()
 
 const providerTintClass = computed(() =>
@@ -124,11 +109,6 @@ const providerTintClass = computed(() =>
 const quotaVisible = computed(
   () => isChannelMonitorQuotaVisible() && !!props.item.latest_quota
 )
-
-const availabilityLabel = computed(() => {
-  const win = t(`channelStatus.windowTab.${props.window}`)
-  return `${t('monitorCommon.availabilityPrefix')} · ${win}`
-})
 
 type MetricDisplay = Omit<MonitorMetricItem, 'label'>
 
@@ -140,12 +120,13 @@ function emptyMetric(): MetricDisplay {
   return { value: t('monitorCommon.latencyEmpty'), unit: '' }
 }
 
-// 可用率分档：99% 及以上正常，95-99 偏低，90-95 较差，90 以下严重。
-function availabilitySeverity(percent: number): LatencySeverity {
-  if (percent >= 99) return 'good'
-  if (percent >= 95) return 'warn'
-  if (percent >= 90) return 'slow'
-  return 'critical'
+// 与 V2 被动监控一致：只有健康时才用绿色，其余保持中性色，不再分黄/红档。
+// 健康阈值对齐后端 channel_monitor_v2 默认值 —— 错误率 < 5%（即可用率 > 95%）算健康。
+const V2_WARNING_ERROR_RATE = 0.05
+const HEALTHY_TEXT_CLASS = 'text-emerald-600 dark:text-emerald-300'
+
+function isAvailabilityHealthy(percent: number): boolean {
+  return 1 - percent / 100 < V2_WARNING_ERROR_RATE
 }
 
 // 与 V2 被动监控卡片一致：缓存率、首 Token 用中性色，只有可用率按健康度着色。
@@ -158,7 +139,11 @@ const cacheRate = computed<MetricDisplay>(() => {
 const passiveAvailability = computed<MetricDisplay>(() => {
   const v = finiteOrNull(props.item.passive_availability)
   if (v === null) return emptyMetric()
-  return { value: v.toFixed(1), unit: '%', valueClass: LATENCY_TEXT_CLASSES[availabilitySeverity(v)] }
+  return {
+    value: v.toFixed(1),
+    unit: '%',
+    valueClass: isAvailabilityHealthy(v) ? HEALTHY_TEXT_CLASS : undefined,
+  }
 })
 
 // 与 V2 一致：1s 以上显示秒（保留 1 位），否则显示毫秒。
@@ -175,10 +160,4 @@ const metrics = computed<MonitorMetricItem[]>(() => [
   { label: t('monitorCommon.passiveAvailability'), ...passiveAvailability.value },
   { label: t('monitorCommon.firstToken'), ...firstToken.value },
 ])
-
-const extraModelsCountLabel = computed(() => {
-  const count = props.item.extra_models?.length ?? 0
-  if (count === 0) return undefined
-  return t('monitorCommon.extraModelsCount', { n: count })
-})
 </script>
