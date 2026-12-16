@@ -22,6 +22,10 @@ type duplicateChannelMonitorHandlerRepoStub struct {
 	createCalls int
 }
 
+func (r *duplicateChannelMonitorHandlerRepoStub) PlaceAfter(context.Context, int64, int64) error {
+	return nil
+}
+
 func (r *duplicateChannelMonitorHandlerRepoStub) GetByID(_ context.Context, id int64) (*service.ChannelMonitor, error) {
 	if r.source == nil || r.source.ID != id {
 		return nil, service.ErrChannelMonitorNotFound

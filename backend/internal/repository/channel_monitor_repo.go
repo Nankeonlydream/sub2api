@@ -221,19 +221,68 @@ func (r *channelMonitorRepository) nextSortOrder(ctx context.Context) int {
 }
 
 // Move 把监控在全局顺序 (sort_order, id) 中上移/下移一位。
-// 监控数量很少，直接在事务里按当前顺序重排为 1..N，顺带消除并列值。
 // 已在顶部/底部时为 no-op。
 func (r *channelMonitorRepository) Move(ctx context.Context, id int64, up bool) error {
+	return r.reorder(ctx, func(ids []int64) ([]int64, error) {
+		pos := indexOfMonitorID(ids, id)
+		if pos < 0 {
+			return nil, service.ErrChannelMonitorNotFound
+		}
+		target := pos + 1
+		if up {
+			target = pos - 1
+		}
+		if target >= 0 && target < len(ids) {
+			ids[pos], ids[target] = ids[target], ids[pos]
+		}
+		return ids, nil
+	})
+}
+
+// PlaceAfter 把监控 id 挪到 anchorID 的正后方（复制监控时让副本紧跟源监控）。
+// anchorID 不存在时视为 no-op；id 不存在返回 ErrChannelMonitorNotFound。
+func (r *channelMonitorRepository) PlaceAfter(ctx context.Context, id, anchorID int64) error {
+	if id == anchorID {
+		return nil
+	}
+	return r.reorder(ctx, func(ids []int64) ([]int64, error) {
+		return placeMonitorIDAfter(ids, id, anchorID)
+	})
+}
+
+// placeMonitorIDAfter 返回把 id 挪到 anchorID 正后方后的新顺序（纯函数，便于单测）。
+func placeMonitorIDAfter(ids []int64, id, anchorID int64) ([]int64, error) {
+	pos := indexOfMonitorID(ids, id)
+	if pos < 0 {
+		return nil, service.ErrChannelMonitorNotFound
+	}
+	if id == anchorID || indexOfMonitorID(ids, anchorID) < 0 {
+		return ids, nil
+	}
+	rest := make([]int64, 0, len(ids))
+	rest = append(rest, ids[:pos]...)
+	rest = append(rest, ids[pos+1:]...)
+	anchor := indexOfMonitorID(rest, anchorID)
+	out := make([]int64, 0, len(ids))
+	out = append(out, rest[:anchor+1]...)
+	out = append(out, id)
+	out = append(out, rest[anchor+1:]...)
+	return out, nil
+}
+
+// reorder 在事务里锁住全部监控，按当前顺序 (sort_order, id) 交给 arrange 调整，
+// 再把结果重排为 1..N，顺带消除并列值。监控数量很少，整表重排成本可忽略。
+func (r *channelMonitorRepository) reorder(ctx context.Context, arrange func(ids []int64) ([]int64, error)) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin move monitor: %w", err)
+		return fmt.Errorf("begin reorder monitors: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id FROM channel_monitors ORDER BY sort_order, id FOR UPDATE`)
 	if err != nil {
-		return fmt.Errorf("lock monitors for move: %w", err)
+		return fmt.Errorf("lock monitors for reorder: %w", err)
 	}
 	ids := make([]int64, 0, 32)
 	for rows.Next() {
@@ -249,22 +298,9 @@ func (r *channelMonitorRepository) Move(ctx context.Context, id int64, up bool) 
 		return err
 	}
 
-	pos := -1
-	for i, rowID := range ids {
-		if rowID == id {
-			pos = i
-			break
-		}
-	}
-	if pos < 0 {
-		return service.ErrChannelMonitorNotFound
-	}
-	target := pos + 1
-	if up {
-		target = pos - 1
-	}
-	if target >= 0 && target < len(ids) {
-		ids[pos], ids[target] = ids[target], ids[pos]
+	ids, err = arrange(ids)
+	if err != nil {
+		return err
 	}
 
 	positions := make([]int64, len(ids))
@@ -279,6 +315,15 @@ func (r *channelMonitorRepository) Move(ctx context.Context, id int64, up bool) 
 		return fmt.Errorf("reorder monitors: %w", err)
 	}
 	return tx.Commit()
+}
+
+func indexOfMonitorID(ids []int64, id int64) int {
+	for i, rowID := range ids {
+		if rowID == id {
+			return i
+		}
+	}
+	return -1
 }
 
 // ---------- 调度器辅助 ----------

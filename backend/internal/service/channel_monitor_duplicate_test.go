@@ -20,6 +20,12 @@ type duplicateChannelMonitorRepoStub struct {
 	created     []*ChannelMonitor
 	byOperation map[string]*ChannelMonitor
 	nextID      int64
+	placements  [][2]int64
+}
+
+func (r *duplicateChannelMonitorRepoStub) PlaceAfter(_ context.Context, id, anchorID int64) error {
+	r.placements = append(r.placements, [2]int64{id, anchorID})
+	return nil
 }
 
 func (r *duplicateChannelMonitorRepoStub) GetByID(_ context.Context, id int64) (*ChannelMonitor, error) {
@@ -277,4 +283,29 @@ func TestChannelMonitorDuplicateOperationMetadataKeyCannotBeSubmittedAsHeader(t 
 	})
 
 	require.Error(t, err)
+}
+
+func TestDuplicateChannelMonitorPlacesCopyDirectlyAfterSource(t *testing.T) {
+	source := &ChannelMonitor{
+		ID:               42,
+		Name:             "primary",
+		Provider:         MonitorProviderOpenAI,
+		APIMode:          MonitorAPIModeResponses,
+		Endpoint:         "https://api.example.com",
+		APIKey:           "OLD:top-secret",
+		PrimaryModel:     "gpt-5.4-mini",
+		IntervalSeconds:  60,
+		BodyOverrideMode: MonitorBodyOverrideModeOff,
+	}
+	repo := &duplicateChannelMonitorRepoStub{source: source}
+	service := NewChannelMonitorService(repo, &duplicateChannelMonitorEncryptor{})
+
+	duplicate, err := service.Duplicate(context.Background(), source.ID, 77, "admin:77", "place-after")
+	require.NoError(t, err)
+	require.Equal(t, [][2]int64{{duplicate.ID, source.ID}}, repo.placements)
+
+	// 同一操作重试只返回已存在的副本，不会再次挪动顺序。
+	_, err = service.Duplicate(context.Background(), source.ID, 77, "admin:77", "place-after")
+	require.NoError(t, err)
+	require.Len(t, repo.placements, 1)
 }
