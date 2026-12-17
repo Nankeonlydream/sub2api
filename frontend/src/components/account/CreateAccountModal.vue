@@ -1763,7 +1763,8 @@
             class="input font-mono"
             :placeholder="apiKeyValuePlaceholder"
           />
-          <p v-if="apiKeyHint" class="input-hint">{{ apiKeyHint }}</p>
+          <p v-if="zenVeoDraft" class="input-hint" data-testid="zenveo-setup-hint">{{ t('admin.accounts.zenVeoHint') }}</p>
+          <p v-else-if="apiKeyHint" class="input-hint">{{ apiKeyHint }}</p>
         </div>
 
         </template>
@@ -1867,7 +1868,7 @@
             <div v-if="modelRestrictionMode === 'whitelist'">
               <ModelWhitelistSelector
                 v-model="allowedModels"
-                @update:model-mappings="modelMappings = $event"
+                @update:model-mappings="applyPreviewModelMappings"
                 :platform="form.platform"
                 :sync-credentials="syncPreviewCredentials"
                 @upstream-synced="upstreamModelsPreviewed = true"
@@ -4854,6 +4855,7 @@ const apiKeyValuePlaceholder = computed(() => {
 interface Props {
   show: boolean
   mediaKind?: 'image' | 'video'
+  zenVeoPreset?: boolean | 'minimax'
   proxies: Proxy[]
   proxiesLoading?: boolean
   proxiesLoadError?: boolean
@@ -5306,6 +5308,12 @@ const editWeeklyResetDay = ref<number | null>(null)
 const editWeeklyResetHour = ref<number | null>(null)
 const editResetTimezone = ref<string | null>(null)
 const modelMappings = ref<ModelMapping[]>([])
+
+function applyPreviewModelMappings(mappings: ModelMapping[]) {
+  modelMappings.value = mappings
+  // Managed upstream catalogs return explicit aliases instead of identity entries.
+  if (mappings.length && !allowedModels.value.length) modelRestrictionMode.value = 'mapping'
+}
 const openAICompactModelMappings = ref<ModelMapping[]>([])
 const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
 const allowedModels = ref<string[]>([])
@@ -7096,6 +7104,11 @@ const handleSubmit = async () => {
     return
   }
 
+  if (zenVeoDraft.value && (!upstreamModelsPreviewed.value || modelRestrictionMode.value !== 'mapping' || !modelMappings.value.some(row => row.from.startsWith('zenveo-') && row.to.trim()))) {
+    appStore.showError(t('admin.accounts.zenVeoHint'))
+    return
+  }
+
   // Determine default base URL based on platform
   const defaultBaseUrl =
     form.platform === 'openai'
@@ -8634,6 +8647,34 @@ const handleCookieAuth = async (sessionKey: string) => {
   }
 }
 watch(() => [form.platform, form.type], () => { providerSelection.value = null; if (form.type !== 'apikey') providerImportMode.value = false })
+
+const zenVeoSetup = computed(() => props.zenVeoPreset === 'minimax'
+  ? { platform: 'minimax' as const, group: 'MiniMax', name: 'ZenVeo · MiniMax H3', url: 'https://www.v6k.top' }
+  : { platform: 'deepseek' as const, group: 'Seedance', name: 'ZenVeo · Seedance', url: 'https://zenveo.vip/v1' })
+const zenVeoDraft = computed(() => props.zenVeoPreset && form.platform === zenVeoSetup.value.platform && previewBaseUrl.value === zenVeoSetup.value.url)
+watch(() => [props.show, props.zenVeoPreset] as const, async ([show, preset]) => {
+  if (!show || !preset || props.mediaKind) return
+  const setup = zenVeoSetup.value
+  selectCNPlatform(setup.platform)
+  accountMode.value = 'payg'
+  apiProtocol.value = 'chat_completions'
+  apiKeyValue.value = ''
+  form.name = setup.name
+  upstreamBillingAutoProbeEnabled.value = false
+  // The platform and protocol watchers first reset their default URL and models.
+  await nextTick()
+  if (!props.show || props.zenVeoPreset !== preset || form.platform !== setup.platform) return
+  apiKeyBaseUrl.value = setup.url
+  allowedModels.value = []
+  const groups = props.groups.filter(group => group.platform === setup.platform && group.status === 'active' && group.name.trim().toLowerCase() === setup.group.toLowerCase())
+  form.group_ids = groups.length === 1 ? [groups[0].id] : []
+}, { immediate: true })
+watch(apiKeyValue, () => {
+  if (!zenVeoDraft.value || !upstreamModelsPreviewed.value) return
+  upstreamModelsPreviewed.value = false
+  modelMappings.value = []
+  modelRestrictionMode.value = 'whitelist'
+})
 
 // Media is an administrative category; retain the chosen protocol platform.
 // Wait for the existing platform/type watchers before setting video capabilities.

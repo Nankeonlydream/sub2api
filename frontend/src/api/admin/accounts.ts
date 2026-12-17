@@ -635,6 +635,7 @@ export async function getModelReasoning(id: number, modelId: string): Promise<Ac
 
 export interface SyncUpstreamModelsResult {
   models: string[]
+  model_mapping?: Record<string, string>
   metadata?: Record<string, UpstreamModelMetadata>
   warnings?: UpstreamModelSyncWarning[]
   discovery_source?: 'upstream' | 'configured_fallback'

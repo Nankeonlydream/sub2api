@@ -41,8 +41,10 @@ const {
   readHistoryImages,
   getCreatorCosts,
   getMiniMaxCatalog,
+  getSeedanceCatalog,
 } = vi.hoisted(() => ({
   getMiniMaxCatalog: vi.fn(),
+  getSeedanceCatalog: vi.fn(),
   readHistoryImages: vi.fn(),
   getCreatorCosts: vi.fn(),
   createKey: vi.fn(),
@@ -94,6 +96,7 @@ vi.mock('@/api/creator', () => ({
   getCreatorImagePricing: getImagePricing,
   getCreatorVideoPricing: getVideoPricing,
   getCreatorMiniMaxCatalog: getMiniMaxCatalog,
+  getCreatorSeedanceCatalog: getSeedanceCatalog,
   createCreatorVideo: createVideo,
   getCreatorVideoStatus: getVideoStatus,
   getCreatorVideoContent: getVideoContent,
@@ -263,6 +266,7 @@ describe('CreatorStudioView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getCreatorCosts.mockResolvedValue({})
+    getSeedanceCatalog.mockReset().mockResolvedValue({ customized: false, entries: [] })
     getMiniMaxCatalog.mockReset().mockResolvedValue({ customized: false, entries: [] })
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
@@ -476,6 +480,45 @@ describe('CreatorStudioView', () => {
       '2K$0.08/张',
     ])
     expect(wrapper.findAll('.image-resolution-grid button')).toHaveLength(2)
+  })
+
+  it('hides retired Grok video without removing Grok images, Muse or saved videos', async () => {
+    const retired = { ...group, grok_video_disabled: true }
+    const muse = { ...group, id: 7709, name: 'Muse', description: '', video_model_prices: { seedance: { 'muse-video': 0.03 } } }
+    listGroups.mockResolvedValue([retired, muse])
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'grok-imagine-image' }, { id: 'grok-imagine-video' }])
+    listHistory.mockResolvedValue([{
+      id: 'past-grok', type: 'video', status: 'completed', prompt: '海面', model: 'grok-imagine-video',
+      groupId: group.id, groupName: group.name, createdAt: 1, updatedAt: 2, outputs: ['blob:past-grok'], shotCount: 1,
+    }])
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await wrapper.findAll('.capability-switch button')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#creator-model').text()).toContain('grok-imagine-image')
+    await wrapper.findAll('.mode-option')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.video-capability-switch button').map(button => button.text())).toEqual(['Seedance', 'MiniMax H3', 'Muse'])
+    await wrapper.get('.history-item-hitbox').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.creator-video-player').exists()).toBe(true)
+    expect(wrapper.get('button[title="Grok 视频已下架"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('#creator-model').text()).not.toContain('grok-imagine-video')
+    expect(createVideo).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not invent Grok video models if a group only lists images', async () => {
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'grok-imagine-image' }])
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await openGrokVideo(wrapper)
+    await flushPromises()
+    expect(wrapper.get('#creator-model').text()).toBe('暂无可用模型')
+    expect(wrapper.get('.generate-button').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
   })
 
   it('keeps Muse groups out of the Grok image group list', async () => {
@@ -4574,6 +4617,7 @@ describe('CreatorStudioView', () => {
     const source = new File(['original-source'], 'source.png', { type: 'image/png' })
     listHistory.mockResolvedValue([{
       id: 'retry-old-single-video', type: 'video', status: 'failed', prompt: '从海面下降到海底',
+      error: '参考图不可用（Request ID：req-123）',
       model: 'grok-imagine-video-1.5', provider: 'Grok 视频', groupName: group.name, groupId: group.id,
       createdAt: 1, updatedAt: 2, outputs: [], requestedDuration: 12,
       referenceCount: 1, shotReferenceBlobs: [[source]], aspectRatio: '2:3', resolution: '1080p',
@@ -4591,6 +4635,7 @@ describe('CreatorStudioView', () => {
     expect(wrapper.find('.partial-result-notice').exists()).toBe(false)
     const card = wrapper.get('.result-card.is-missing')
     expect(card.get('.result-missing-media.is-failed strong').text()).toBe('生成失败')
+    expect(card.get('.result-missing-media.is-failed p').text()).toBe('参考图不可用')
     expect(card.get('.result-description strong').text()).toBe('Grok 视频')
     expect(card.get('.result-prompt').text()).toBe('从海面下降到海底')
     expect(card.findAll('.result-tags li').map(tag => tag.text())).toEqual(expect.arrayContaining(['2:3', '1080p', '12 秒']))
@@ -4817,13 +4862,13 @@ describe('CreatorStudioView', () => {
     await vi.advanceTimersByTimeAsync(4000)
     resolveSecondStatus?.({ id: 'video-task-1', status: 'processing' })
     await flushPromises()
-    expect(caption()).toBe('生成中 1%')
-    expect(progressBar().classes()).not.toContain('indeterminate')
+    expect(caption()).toMatch(/^上游生成中 · .* 已同步$/)
+    expect(progressBar().classes()).toContain('indeterminate')
 
     await vi.advanceTimersByTimeAsync(4000)
     resolveThirdStatus?.({ id: 'video-task-1', status: 'processing', progress: 0 })
     await flushPromises()
-    expect(caption()).toBe('生成中 1%')
+    expect(caption()).toMatch(/^上游生成中 · .* 已同步$/)
 
     await vi.advanceTimersByTimeAsync(4000)
     resolveFourthStatus?.({ id: 'video-task-1', status: 'pending', progress: 12 })
@@ -4842,7 +4887,7 @@ describe('CreatorStudioView', () => {
     const pending = {
       id: 'pending-video-sync-error', type: 'video', status: 'pending', prompt: '采样时的变化',
       model: 'muse-video', provider: 'Muse 视频', groupName: group.name, groupId: group.id,
-      createdAt: 1, updatedAt: 2, outputs: [], shotCount: 1, outputCount: 1,
+      createdAt: Date.now(), updatedAt: Date.now(), outputs: [], shotCount: 1, outputCount: 1,
       shotPrompts: ['采样时的变化'], requestId: 'pending-muse-task',
     }
     listHistory.mockResolvedValue([pending])
@@ -4934,7 +4979,7 @@ describe('CreatorStudioView', () => {
     const pending = {
       id: 'pending-provider-gave-up', type: 'video', status: 'pending', prompt: '采样时的变化',
       model: 'muse-video', provider: 'Muse 视频', groupName: group.name, groupId: group.id,
-      createdAt: 1, updatedAt: 2, outputs: [], shotCount: 1, outputCount: 1,
+      createdAt: Date.now(), updatedAt: Date.now(), outputs: [], shotCount: 1, outputCount: 1,
       shotPrompts: ['采样时的变化'], requestId: 'sf_gave_up',
     }
     listHistory.mockResolvedValue([pending])
@@ -4987,7 +5032,7 @@ describe('CreatorStudioView', () => {
       const pending = {
         id: 'pending-through-outage', type: 'video', status: 'pending', prompt: '海底的敲击',
         model: 'muse-video', provider: 'Muse 视频', groupName: group.name, groupId: group.id,
-        createdAt: 1, updatedAt: 2, outputs: [], shotCount: 1, outputCount: 1,
+        createdAt: Date.now(), updatedAt: Date.now(), outputs: [], shotCount: 1, outputCount: 1,
         shotPrompts: ['海底的敲击'], requestId: 'sf_outage',
       }
       listHistory.mockResolvedValue([pending])
@@ -5019,7 +5064,152 @@ describe('CreatorStudioView', () => {
     }
   })
 
-  it('advances estimated video progress when the provider omits percentages', async () => {
+  it('recovers a timed-out Dola task and keeps syncing beyond 30 minutes without submitting it again', async () => {
+    vi.useFakeTimers()
+    const work = {
+      id: 'slow-dola', type: 'video', status: 'failed', prompt: '山顶俯瞰云海', model: 'zenveo-dola2.0',
+      provider: 'Seedance 视频', groupId: group.id, groupName: group.name, createdAt: Date.now() - 60_000,
+      updatedAt: Date.now(), outputs: [], requestId: 'dola-existing', error: '视频生成等待超时，请稍后刷新历史记录',
+    }
+    listHistory.mockResolvedValue([work])
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    getVideoStatus.mockResolvedValue({ id: work.requestId, status: 'in_progress', progress: 0 })
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.history-tabs button')[1].trigger('click')
+      await wrapper.get('.history-item-hitbox').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.video-wait-notice').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(14 * 60_000)
+      expect(wrapper.get('.video-wait-notice').text()).toContain('上游处理较慢')
+      await vi.advanceTimersByTimeAsync(15 * 60_000)
+      expect(wrapper.get('.video-wait-notice').text()).toContain('任务可能异常')
+      expect(wrapper.get('.video-wait-notice').text()).toContain('可以离开本页')
+      expect(wrapper.get('.result-drawing-media small').text()).toContain('上游生成中')
+      expect(getVideoStatus.mock.calls.length).toBeGreaterThan(150)
+      expect(getVideoStatus.mock.calls.length).toBeLessThan(300)
+      getVideoStatus.mockResolvedValue({ id: work.requestId, status: 'completed' })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await flushPromises()
+      expect(getVideoContent).toHaveBeenCalledWith(createdKey.key, work.requestId)
+      expect(putHistory).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed', requestId: work.requestId }))
+      expect(createVideo).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops polling at the original hour even after a refresh and only syncs the existing task on demand', async () => {
+    vi.useFakeTimers()
+    const work = {
+      id: 'dola-deadline', type: 'video', status: 'pending', prompt: '山顶俯瞰云海', model: 'zenveo-dola2.0',
+      provider: 'Seedance 视频', groupId: group.id, groupName: group.name, createdAt: Date.now() - 3_595_000,
+      updatedAt: Date.now(), outputs: [], requestId: 'dola-existing',
+    }
+    listHistory.mockResolvedValue([work])
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    getVideoStatus.mockResolvedValue({ id: work.requestId, status: 'in_progress', progress: 0 })
+    const open = async () => {
+      const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+      await flushPromises()
+      await wrapper.findAll('.history-tabs button')[1].trigger('click')
+      await wrapper.get('.history-item-hitbox').trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+    let wrapper = await open()
+    try {
+      expect(getVideoStatus).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(5_000)
+      await flushPromises()
+      expect(wrapper.get('.video-wait-notice').text()).toContain('已暂停自动查询')
+      expect(wrapper.find('.result-card.is-drawing').exists()).toBe(false)
+      wrapper.unmount()
+      wrapper = await open()
+      expect(wrapper.get('.video-wait-notice').text()).toContain('等待上游确认')
+      expect(getVideoStatus).toHaveBeenCalledTimes(1)
+      await wrapper.get('.video-wait-notice button').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getVideoStatus).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.video-wait-notice').text()).toContain('已同步')
+      expect(putHistory).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'pending', requestId: work.requestId }))
+      getVideoStatus.mockResolvedValue({ id: work.requestId, status: 'completed' })
+      await wrapper.get('.video-wait-notice button').trigger('click')
+      await flushPromises()
+      expect(getVideoContent).toHaveBeenCalledWith(createdKey.key, work.requestId)
+      expect(putHistory).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'completed', requestId: work.requestId }))
+      expect(wrapper.find('.video-wait-notice').exists()).toBe(false)
+      expect(createVideo).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a finished shot and restores shot order when syncing a paused batch', async () => {
+    const second = new Blob(['saved-second'], { type: 'video/mp4' })
+    const first = new Blob(['fetched-first'], { type: 'video/mp4' })
+    const work = {
+      id: 'paused-batch', type: 'video', status: 'pending', prompt: '云海', model: 'zenveo-dola2.0',
+      provider: 'Seedance 视频', groupId: group.id, groupName: group.name, createdAt: Date.now() - 4_000_000,
+      updatedAt: Date.now(), outputs: ['blob:second'], videoBlobs: [second], requestId: 'second,first',
+      shotOutputIndexes: [1, 0], shotCount: 2, shotPrompts: ['山峰', '云海'],
+      shotQueue: { nextIndex: 0, failedIndexes: [], referenceBlobs: [[], []] },
+    }
+    listHistory.mockResolvedValue([work])
+    getHistory.mockResolvedValue(work)
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    getVideoStatus.mockResolvedValue({ id: 'first', status: 'completed' })
+    getVideoContent.mockResolvedValueOnce(first)
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    onTestFinished(() => wrapper.unmount())
+    await flushPromises()
+    await wrapper.findAll('.history-tabs button')[1].trigger('click')
+    await wrapper.get('.history-item-hitbox').trigger('click')
+    await flushPromises()
+    expect(getVideoStatus).not.toHaveBeenCalled()
+    await wrapper.get('.video-wait-notice button').trigger('click')
+    await flushPromises()
+    expect(getVideoStatus).toHaveBeenCalledTimes(1)
+    expect(getVideoContent).toHaveBeenCalledWith(createdKey.key, 'first')
+    expect(composeVideoSegments.mock.calls[0][0]).toEqual([first, second])
+    expect(putHistory).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'completed', requestId: 'first,second', shotOutputIndexes: [0, 1], shotQueue: undefined,
+    }))
+    expect(createVideo).not.toHaveBeenCalled()
+  })
+
+  it('pauses at the poll limit with the original task available for manual sync', async () => {
+    vi.useFakeTimers()
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'grok-imagine-video' }])
+    getVideoStatus.mockResolvedValue({ id: 'video-task-1', status: 'in_progress', progress: 0 })
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    try {
+      await flushPromises()
+      await openGrokVideo(wrapper)
+      await wrapper.get('#creator-prompt').setValue('山顶俯瞰云海')
+      await wrapper.get('.generate-button').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(600_000)
+      await flushPromises()
+      expect(putHistory).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'pending', requestId: 'video-task-1' }))
+      expect(wrapper.text()).toContain('已暂停自动查询')
+      getVideoStatus.mockResolvedValue({ id: 'video-task-1', status: 'completed' })
+      await wrapper.get('.pending-video-status button').trigger('click')
+      await flushPromises()
+      expect(getVideoContent).toHaveBeenCalledWith(createdKey.key, 'video-task-1')
+      expect(createVideo).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('never invents a percentage and accepts real progress after a long zero-progress interval', async () => {
     vi.useFakeTimers()
     listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
     listModels.mockResolvedValue([{ id: 'grok-imagine-video' }])
@@ -5036,15 +5226,19 @@ describe('CreatorStudioView', () => {
     await wrapper.get('.generate-button').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('.result-drawing-media small').text()).toBe('生成中 1%')
-    await vi.advanceTimersByTimeAsync(28_000)
+    const caption = () => wrapper.get('.result-drawing-media small').text()
+    const firstCheck = caption()
+    expect(firstCheck).toMatch(/^上游生成中 · .* 已同步$/)
+    getVideoStatus.mockResolvedValue({ id: 'video-task-1', status: 'in_progress', progress: 0 })
+    await vi.advanceTimersByTimeAsync(120_000)
     await flushPromises()
-
-    const estimatedProgress = Number(wrapper.get('.result-drawing-media .slot-progress').attributes('aria-valuenow'))
-    expect(estimatedProgress).toBeGreaterThanOrEqual(10)
-    expect(estimatedProgress).toBeLessThan(100)
-    expect(wrapper.get('.result-drawing-media small').text()).toBe(`生成中 ${estimatedProgress}%`)
-    expect(wrapper.get('.result-drawing-media .slot-progress i').attributes('style')).toContain(`width: ${estimatedProgress}%`)
+    expect(caption()).not.toBe(firstCheck)
+    expect(caption()).not.toContain('%')
+    expect(wrapper.get('.result-drawing-media .slot-progress').attributes('aria-valuenow')).toBeUndefined()
+    getVideoStatus.mockResolvedValue({ id: 'video-task-1', status: 'in_progress', progress: 17 })
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(caption()).toBe('生成中 17%')
+    expect(createVideo).toHaveBeenCalledTimes(1)
 
     getVideoStatus.mockResolvedValue({ id: 'video-task-1', status: 'completed' })
     await vi.advanceTimersByTimeAsync(4_000)
@@ -5071,8 +5265,8 @@ describe('CreatorStudioView', () => {
     await flushPromises()
 
     expect(wrapper.get<HTMLSelectElement>('#creator-model').findAll('option').map(option => option.text())).toEqual([
-      'grok-imagine-video',
-      'grok-imagine-video-1.5',
+      'grok-imagine-video · 720p · 按秒 · 0.1元/秒',
+      'grok-imagine-video-1.5 · 720p · 按秒 · 0.1元/秒',
     ])
     expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe('grok-imagine-video')
     expect(wrapper.get('#creator-model').text()).toContain('grok-imagine-video')
@@ -5103,8 +5297,8 @@ describe('CreatorStudioView', () => {
 
     await wrapper.get<HTMLSelectElement>('#video-generation-method').setValue('reference')
     expect(wrapper.get<HTMLSelectElement>('#creator-model').findAll('option').map(option => option.text())).toEqual([
-      'grok-imagine-video',
-      'grok-imagine-video-1.5',
+      'grok-imagine-video · 720p · 按秒 · 0.1元/秒',
+      'grok-imagine-video-1.5 · 720p · 按秒 · 0.1元/秒',
     ])
     expect(wrapper.get('.reference-field').text()).toContain('参考图')
     expect(wrapper.get('.reference-field').text()).toContain('最多 7 张')
@@ -5388,8 +5582,8 @@ describe('CreatorStudioView', () => {
     expect(getMiniMaxCatalog).toHaveBeenCalledWith('sk-h3')
     expect(wrapper.findAll('#creator-model option').map(option => option.text()))
       .toEqual([
-        'MiniMax H3 标清版 768p · 高速并发 · 0.08/条',
-        'MiniMax H3 高清版 2K · 原生不卡脸 · 0.20/秒',
+        'MiniMax H3 标清版 · 768p · 按条 · 0.08元/条',
+        'MiniMax H3 高清版 · 2K · 按秒 · 0.2元/秒',
       ])
     expect(wrapper.get('[data-testid="minimax-tier-hint"]').text()).toBe('高速并发 · 按条计费 · 5 / 6 / 7 / 9 / 10 / 11 / 12 / 13 / 14 / 15 秒 · 需参考图')
     expect(wrapper.get<HTMLSelectElement>('#video-generation-method').element.value).toBe('reference')
@@ -5429,7 +5623,7 @@ describe('CreatorStudioView', () => {
     mockH3Quotes({ 'new-h3': ['1080p', 0.1, 6, false], 'xminimex-h3': ['1440p', 0.2, 5, false] })
     try {
       const wrapper = await openMiniMax({ 'new-h3': 0.1, 'xminimex-h3': 0.2, 'minimaxh3-768': 2 }, ['xminimex-h3', 'minimaxh3-768', 'new-h3'])
-      expect(wrapper.findAll('#creator-model option').map(option => option.text())).toEqual(['H3 极速版 · 0.10/秒', 'H3 原生 2K · 0.20/秒'])
+      expect(wrapper.findAll('#creator-model option').map(option => option.text())).toEqual(['H3 极速版 · 1080p · 按秒 · 0.1元/秒', 'H3 原生 · 2K · 按秒 · 0.2元/秒'])
       expect(wrapper.get('[data-testid="minimax-tier-hint"]').text()).toBe('大并发 · 按秒计费 · 6–10 秒 · 仅文生视频')
       expect(wrapper.get('#video-generation-method option[value="reference"]').attributes('disabled')).toBeDefined()
       expect(await videoResolutionChoices(wrapper)).toEqual(['1080p'])
@@ -5441,6 +5635,81 @@ describe('CreatorStudioView', () => {
       const { applyMiniMaxCatalog } = await import('@/utils/miniMaxH3')
       applyMiniMaxCatalog(null)
     }
+  })
+
+  it('quotes both ZenVeo H3 tiers before the existing custom catalog', async () => {
+    const { applyMiniMaxCatalog } = await import('@/utils/miniMaxH3')
+    onTestFinished(() => applyMiniMaxCatalog(null))
+    const tier = { min_seconds: 5, max_seconds: 15, per_request: false, requires_reference: false, note: 'ZenVeo' }
+    getMiniMaxCatalog.mockResolvedValue({ customized: true, entries: [
+      { ...tier, model: 'xminimex-h3', name: '旧版 2K', resolution: '1440p', max_reference_images: 9 },
+    ], zenveo_entries: [
+      { ...tier, model: 'zenveo-h3-768', name: 'H3 标清版', resolution: '768p', max_reference_images: 5 },
+      { ...tier, model: 'zenveo-h3-2k', name: 'H3 高清版', resolution: '1440p', max_reference_images: 9 },
+    ] })
+    mockH3Quotes({ 'zenveo-h3-768': ['768p', 0.2, 5, false], 'zenveo-h3-2k': ['1440p', 0.26, 5, false], 'xminimex-h3': ['1440p', 0.195, 5, false] })
+    const wrapper = await openMiniMax({ 'zenveo-h3-768': 0.2, 'zenveo-h3-2k': 0.26, 'xminimex-h3': 0.195 }, ['xminimex-h3', 'zenveo-h3-2k', 'zenveo-h3-768'])
+    expect(wrapper.findAll('#creator-model option').map(option => option.text())).toEqual([
+      'H3 标清版 · 768p · 按秒 · 0.2元/秒', 'H3 高清版 · 2K · 按秒 · 0.26元/秒', '旧版 · 2K · 按秒 · 0.195元/秒',
+    ])
+    expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe('zenveo-h3-768')
+    wrapper.unmount()
+  })
+
+  it('shows Grok relay prices from the group and native prices for the active resolution', async () => {
+    const { applySeedanceCatalog } = await import('@/utils/seedanceVideo')
+    onTestFinished(() => applySeedanceCatalog(null))
+    const grok = { ...group, rate_multiplier: 2, video_model_prices: { seedance: { 'ttp-grok': 0.01 } } }
+    listGroups.mockResolvedValue([grok])
+    listKeys.mockResolvedValue({ items: [{ ...createdKey, group: grok }], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'grok-imagine-video' }, { id: 'grok-imagine-video-1.5' }, { id: 'TTP-grok' }])
+    getSeedanceCatalog.mockResolvedValue({ customized: true, entries: [{ model: 'ttp-grok', name: 'Grok 福利 · 720p · 按秒 · 0.99/s', resolution: '720p', min_seconds: 5, max_seconds: 15, per_request: false, max_reference_images: 6 }] })
+    const rates = (rate: number) => Array.from({ length: 15 }, (_, i) => rate * (i + 1))
+    getVideoPricing.mockImplementation(async (_key: string, model: string) => ({ currency: 'USD', prices: {
+      '480p': rates(0.08), '720p': rates(model.endsWith('1.5') ? 0.4 : 0.1), '1080p': Array(15).fill(1.6),
+    } }))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await openGrokVideo(wrapper)
+    await flushPromises()
+    const labels = () => wrapper.findAll('#creator-model option').map(option => option.text())
+    expect(labels()).toContain('Grok 福利 · 720p · 按秒 · 0.02元/秒')
+    expect(labels()).toContain('grok-imagine-video-1.5 · 720p · 按秒 · 0.4元/秒')
+    await wrapper.get('#creator-model').setValue('grok-imagine-video-1.5')
+    await flushPromises()
+    await setVideoParams(wrapper, { resolution: '1080p' })
+    expect(labels()).toContain('grok-imagine-video-1.5 · 1080p · 按条 · 1.6元/条')
+    expect(labels()).toContain('grok-imagine-video · 720p · 按秒 · 0.1元/秒')
+    wrapper.unmount()
+  })
+
+  it('shows the effective ZenVeo unit price on each option without changing its model ID', async () => {
+    const clip = 'zenveo-dola2.0'
+    const second = 'zenveo-ttseadanco2.5-720'
+    const sdGroup = { ...group, id: 7800, name: 'Seedance', description: '', platform: 'deepseek', rate_multiplier: 2,
+      video_model_prices: { seedance: { [clip]: 0.8, [second]: 0.3 } } } as Group
+    const sdKey = { ...createdKey, id: 31, key: 'sk-sd', group_id: sdGroup.id, group: sdGroup }
+    listGroups.mockResolvedValue([group, sdGroup])
+    listKeys.mockResolvedValue({ items: [createdKey, sdKey], total: 2, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: second }, { id: clip }])
+    const tier = { resolution: '720p', min_seconds: 5, max_seconds: 15, max_reference_images: 9, note: '' }
+    getSeedanceCatalog.mockResolvedValue({ customized: false, entries: [], zenveo_entries: [
+      { ...tier, model: clip, name: 'dola2.0 · ZenVeo', per_request: true },
+      { ...tier, model: second, name: 'TTseadanco2.5-720 · ZenVeo', per_request: false },
+    ] })
+    const { applySeedanceCatalog } = await import('@/utils/seedanceVideo')
+    onTestFinished(() => applySeedanceCatalog(null))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await openGrokVideo(wrapper)
+    await flushPromises()
+    await wrapper.findAll('.video-capability-switch button')[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('#creator-model option').map(option => option.text())).toEqual([
+      'Dola2.0 · 720p · 按条 · 1.6元/条',
+      'TTseadanco2.5 · 720p · 按秒 · 0.6元/秒',
+    ])
+    expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe(clip)
   })
 
   it('lists priced Seedance lines in catalog order with a line hint', async () => {
@@ -5527,7 +5796,7 @@ describe('CreatorStudioView', () => {
     listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
     listModels.mockResolvedValue([{ id: 'grok-imagine-video' }])
     createVideo.mockRejectedValueOnce(Object.assign(
-      new Error('reference image resolution is invalid: shortest side must be at least 8 pixels'),
+      new Error('reference image resolution is invalid: shortest side must be at least 8 pixels (request id: req-456)'),
       { status: 400 },
     ))
     const wrapper = mount(CreatorStudioView, {
@@ -5544,6 +5813,7 @@ describe('CreatorStudioView', () => {
 
     expect(showError).toHaveBeenCalledWith('reference image resolution is invalid: shortest side must be at least 8 pixels')
     expect(wrapper.text()).toContain('reference image resolution is invalid: shortest side must be at least 8 pixels')
+    expect(wrapper.text()).not.toContain('req-456')
     wrapper.unmount()
   })
 
@@ -7644,6 +7914,7 @@ describe('CreatorStudioView', () => {
   })
 
   it('keeps video polling independent while an image is created and viewed', async () => {
+    listModels.mockResolvedValue([{ id: 'grok-imagine-image' }, { id: 'grok-imagine-video' }])
     listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
     let finishVideo!: (value: unknown) => void
     let finishImage!: (value: unknown) => void

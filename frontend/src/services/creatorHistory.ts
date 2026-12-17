@@ -89,6 +89,8 @@ export interface CreatorHistoryItem {
   version?: string
   source?: string
   requestId?: string
+  /** In-place video retries have their own polling window, independent of the original work. */
+  videoRunStartedAt?: number
   /** Usage-record IDs of the image requests that produced the outputs, for cost lookup. */
   billingIds?: string[]
   /** Server-side image tasks still owed to this work; they survive a refresh. */

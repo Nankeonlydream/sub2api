@@ -179,6 +179,7 @@
             <span class="history-copy">
               <strong>{{ historyWorkTitle(work) }}</strong>
               <small v-if="activeGenerations.has(work.id)" class="history-progress">{{ activeGenerations.get(work.id)?.progress || '生成中' }}</small>
+              <small v-else-if="videoAutoSyncExpired(work)" class="history-progress">等待上游确认 · 可手动同步</small>
               <small v-else>{{ formatHistoryTime(work.createdAt) }} · {{ work.type === 'video' ? videoModelLabel(work.model) : modelLabel(work.model) }} · {{ work.aspectRatio || '自动' }} · {{ work.type === 'video' ? videoResolutionTierLabel(work) : workResolutionLabel(work) }}</small>
             </span>
           </article>
@@ -271,7 +272,8 @@
               <button
                 type="button"
                 class="secondary-command"
-                :disabled="!(hasRetryActions(selectedWork) || isInPlaceRetry(selectedWork)) || (activeGenerations.has(selectedWork.id) && !isInPlaceRetry(selectedWork))"
+                :title="retiredGrokVideo(selectedWork) ? 'Grok 视频已下架' : undefined"
+                :disabled="retiredGrokVideo(selectedWork) || !(hasRetryActions(selectedWork) || isInPlaceRetry(selectedWork)) || (activeGenerations.has(selectedWork.id) && !isInPlaceRetry(selectedWork))"
                 @click="regenerateWork(selectedWork)"
               ><Icon name="refresh" size="sm" :stroke-width="1.7" /><span>重新生成</span></button>
               <!-- Grouped so the two "continue" actions share their own row on narrow screens. -->
@@ -316,6 +318,25 @@
           <!-- Multi-shot videos or image batches with missing results get a full-width banner: what is missing
                (and why) on the left, a single retry button on the right. The button stays (disabled) while
                those results are redone in place, so the layout does not move. -->
+          <div v-else-if="videoWaitNotice" class="partial-result-notice video-wait-notice" role="status">
+            <Icon name="clock" size="sm" />
+            <div>
+              <strong>{{ videoWaitNotice.title }}</strong>
+              <p>{{ videoWaitNotice.message }}</p>
+              <p v-if="videoWaitNotice.paused && selectedVideoHistoryFeedback?.tone === 'pending' && selectedVideoHistoryFeedback.message !== VIDEO_PAUSED_MESSAGE">{{ selectedVideoHistoryFeedback.message }}</p>
+            </div>
+            <button
+              v-if="videoWaitNotice.paused && !hasVideoHistoryCheckError(selectedWork)"
+              type="button"
+              class="partial-retry-command"
+              :disabled="checkingVideoHistory"
+              @click="refreshVideoWork(selectedWork, false, false)"
+            >
+              <Icon name="refresh" size="xs" />
+              {{ checkingVideoHistory ? '同步中...' : '同步状态' }}
+            </button>
+          </div>
+
           <div v-else-if="selectedVideoNotice" class="partial-result-notice" role="status">
             <Icon :name="selectedVideoNotice.failed.length ? 'exclamationTriangle' : 'sparkles'" size="sm" :stroke-width="1.7" />
             <div>
@@ -459,7 +480,7 @@
                 </template>
                 <span v-else-if="isReloadingVideoCard(selectedWork)" class="video-loading-spinner"><Icon name="refresh" size="sm" /></span>
                 <Icon v-else :class="{ 'status-check-icon': checkingSelectedVideoStatus && entry.index === 0 }" :name="hasVideoHistoryCheckError(selectedWork) || entry.state === 'failed' ? 'exclamationTriangle' : checkingSelectedVideoStatus && entry.index === 0 ? 'refresh' : 'clock'" size="lg" />
-                <strong>{{ hasVideoHistoryCheckError(selectedWork) ? '任务状态检查失败' : checkingSelectedVideoStatus && entry.index === 0 ? '正在同步状态' : isRegeneratingSlot(selectedWork, entry.index) ? '正在重新生成' : isReloadingVideoCard(selectedWork) ? '正在加载视频' : isSingleVideoFailure(selectedWork, entry) ? '生成失败' : entry.state === 'pending' ? '等待生成结果' : '未生成' }}</strong>
+                <strong>{{ hasVideoHistoryCheckError(selectedWork) ? '任务状态检查失败' : checkingSelectedVideoStatus && entry.index === 0 ? '正在同步状态' : isRegeneratingSlot(selectedWork, entry.index) ? '正在重新生成' : isReloadingVideoCard(selectedWork) ? '正在加载视频' : isSingleVideoFailure(selectedWork, entry) ? '生成失败' : entry.state === 'pending' ? videoWaitNotice?.paused ? '等待上游确认' : '等待生成结果' : '未生成' }}</strong>
                 <p v-if="hasVideoHistoryCheckError(selectedWork)">{{ selectedVideoHistoryFeedback?.message }}</p>
                 <p v-else-if="checkingSelectedVideoStatus && entry.index === 0">正在查询服务端任务状态，请稍候。</p>
                 <p v-else-if="isRegeneratingSlot(selectedWork, entry.index)">{{ shotProgress.get(entry.index)?.label || '生成完成后会直接显示在这里' }}</p>
@@ -682,7 +703,7 @@
                   <li v-for="(part, partIndex) in videoResultTags(entry.work, entry.outputIndex)" :key="partIndex" :title="part">{{ part }}</li>
                 </ul>
                 <div
-                  v-if="selectedWork.type === 'video' && selectedWork.status === 'pending' && !generationViewVisible && !isInPlaceRetry(selectedWork) && !selectedWork.outputs.length && entry.index === 0 && !hasVideoHistoryCheckError(selectedWork) && (selectedWork.requestId || (selectedVideoHistoryFeedback && selectedVideoHistoryFeedback.tone !== 'error' && !checkingVideoHistory))"
+                  v-if="!videoWaitNotice?.paused && selectedWork.type === 'video' && selectedWork.status === 'pending' && !generationViewVisible && !isInPlaceRetry(selectedWork) && !selectedWork.outputs.length && entry.index === 0 && !hasVideoHistoryCheckError(selectedWork) && (selectedWork.requestId || (selectedVideoHistoryFeedback && selectedVideoHistoryFeedback.tone !== 'error' && !checkingVideoHistory))"
                   class="pending-video-status"
                   role="status"
                   aria-live="polite"
@@ -711,7 +732,7 @@
           </div>
 
           <div
-            v-if="!generationViewVisible && selectedWork.status === 'pending' && !isInPlaceRetry(selectedWork) && !selectedWork.outputs.length && (selectedWork.type === 'image' || !resultEntries.length || !showResultEntries)"
+            v-if="!videoWaitNotice?.paused && !generationViewVisible && selectedWork.status === 'pending' && !isInPlaceRetry(selectedWork) && !selectedWork.outputs.length && (selectedWork.type === 'image' || !resultEntries.length || !showResultEntries)"
             class="result-error muted"
             role="status"
             aria-live="polite"
@@ -949,7 +970,7 @@
               :aria-busy="loadingModels"
             >
               <option v-if="loadingModels && !selectableModelOptions.length" value="">正在读取可用模型...</option>
-              <option v-else-if="!selectableModelOptions.length" value="">请先创建 Key</option>
+              <option v-else-if="!selectableModelOptions.length" value="">{{ selectedApiKey ? '暂无可用模型' : '请先创建 Key' }}</option>
               <option v-for="model in selectableModelOptions" :key="model" :value="model">{{ modelOptionLabel(model) }}</option>
             </select>
             <small v-if="selectedMiniMaxTierHint" data-testid="minimax-tier-hint">{{ selectedMiniMaxTierHint }}</small>
@@ -1525,7 +1546,33 @@ const VIDEO_CONTENT_DOWNLOAD_FAILED_MESSAGE = '视频已生成，但下载时连
 class VideoContentDownloadError extends Error {}
 // The task could not be read for a while (gateway or relay briefly down); the
 // task itself is unaffected and may still be rendering or already finished.
-class VideoStatusLookupError extends Error {}
+class VideoTrackingPausedError extends Error {}
+class VideoStatusLookupError extends VideoTrackingPausedError {}
+const LEGACY_VIDEO_TIMEOUT = '视频生成等待超时，请稍后刷新历史记录'
+const VIDEO_POLL_LIMIT = 150
+const RELAY_VIDEO_POLL_LIMIT = 450
+const VIDEO_SLOW_MS = 15 * 60_000
+const VIDEO_DELAYED_MS = 30 * 60_000
+const VIDEO_AUTO_SYNC_MS = 60 * 60_000
+const VIDEO_PAUSED_MESSAGE = '已等待 60 分钟，已暂停自动查询。原任务已保留，请稍后同步状态，无需重新生成。'
+
+function videoRunStart(work: CreatorHistoryItem) {
+  return work.videoRunStartedAt ?? work.createdAt
+}
+
+// Derive the deadline from the saved run, never from a refresh or manual check.
+function videoAutoSyncExpired(work: CreatorHistoryItem) {
+  return work.type === 'video' && work.status === 'pending' && !!work.requestId
+    && videoPollLimit(work.model) === RELAY_VIDEO_POLL_LIMIT
+    && Date.now() - videoRunStart(work) >= VIDEO_AUTO_SYNC_MS
+}
+
+
+function videoPollLimit(model: string) {
+  // Restored tasks may start before their group's dynamic catalog has loaded.
+  return /^zenveo-/i.test(model) || isMiniMaxH3Model(model) || isSeedanceVideoModel(model)
+    ? RELAY_VIDEO_POLL_LIMIT : VIDEO_POLL_LIMIT
+}
 // A pending video whose status cannot be read keeps tracking in the background
 // for about ten minutes before asking the user to sync by hand.
 const VIDEO_TRACKING_RETRY_DELAYS_MS = [10000, 20000, 40000, 60000, 120000, 120000, 120000, 120000] as const
@@ -1816,7 +1863,7 @@ const videoTemplates: PromptTemplate[] = [
 
 const MUSE_VIDEO_MODEL = 'muse-video'
 
-const videoCapabilities: Array<{ id: VideoCapability; label: string; disabled?: boolean }> = [
+const allVideoCapabilities: Array<{ id: VideoCapability; label: string; disabled?: boolean }> = [
   { id: 'seedance', label: 'Seedance' },
   { id: 'grok', label: 'Grok' },
   { id: 'minimax', label: 'MiniMax H3' },
@@ -1915,6 +1962,8 @@ const historyCloseElement = ref<HTMLElement | null>(null)
 const historyListHidden = computed(() => historyCollapsed.value && !compactHistory.value)
 const bodyScrollLocked = useScrollLock(typeof document === 'undefined' ? null : document.body)
 const groups = ref<Group[]>([])
+const grokVideoAvailable = computed(() => groups.value.some(group => group.status === 'active' && offersGrokVideo(group)))
+const videoCapabilities = computed(() => allVideoCapabilities.filter(tab => tab.id !== 'grok' || grokVideoAvailable.value))
 const apiKeys = ref<ApiKey[]>([])
 const selectedGroupId = ref(0)
 const modelOptions = ref<string[]>([])
@@ -2110,6 +2159,7 @@ interface GenerationTask {
   prompt: string
   phase: GenerationPhase
   hasExactProgress: boolean
+  videoStatusLabel?: string
   percent: number
   progress: string
   startedAt: number
@@ -2166,6 +2216,25 @@ const headingFailedCount = computed(() => Number(generationProgress.value?.match
 const generationStartedAt = computed(() => selectedGeneration.value?.startedAt || 0)
 const modeSelections: Record<StudioMode, string | null> = { image: null, video: null }
 const generationClock = ref(Date.now())
+const videoWaitNotice = computed(() => {
+  const work = selectedWork.value
+  if (!work || work.type !== 'video' || work.status !== 'pending' || !work.requestId
+    || videoPollLimit(work.model) !== RELAY_VIDEO_POLL_LIMIT) return null
+  const task = selectedGeneration.value
+  if (!task) return videoAutoSyncExpired(work)
+    ? { paused: true, title: '等待上游确认', message: VIDEO_PAUSED_MESSAGE } : null
+  if (task.percent >= 100) return null
+  const elapsed = generationClock.value - task.startedAt
+  if (elapsed >= VIDEO_DELAYED_MS) return {
+    paused: false, title: '已等待 30 分钟，任务可能异常',
+    message: '可以离开本页，稍后在这台设备的创作历史中查看。满 60 分钟将暂停自动查询，请勿重复提交。',
+  }
+  if (elapsed >= VIDEO_SLOW_MS) return {
+    paused: false, title: '已等待 15 分钟，上游处理较慢',
+    message: '仍在自动查询，任务已保留，无需重复提交。',
+  }
+  return null
+})
 const checkingVideoHistory = ref(false)
 const videoHistoryFeedback = ref<{ workId: string; tone: 'pending' | 'error'; message: string } | null>(null)
 const loadingVideoWorkId = ref('')
@@ -2615,37 +2684,53 @@ function videoShotPrice(resolution: string, duration: number) {
   const cost = videoPricing.value?.prices[resolution]?.[Number(duration) - 1]
   return cost != null && Number.isFinite(cost) ? cost : null
 }
-// The MiniMax picker lists several separately priced tiers, so each option is
-// quoted on its own (keyed by model, cleared when the API key changes).
+// The selected model already has a live estimate. Fetch only the remaining
+// options and never reuse quotes between keys (Grok can have custom rates).
 const videoOptionQuotes = ref<Record<string, CreatorVideoPricing>>({})
 let videoOptionQuotesKey = ''
+function isNativeGrokVideo(model: string) {
+  return /^grok-imagine-video(?:-1\.5)?$/i.test(model)
+}
 async function loadVideoOptionQuotes() {
   const apiKey = selectedApiKey.value?.key || ''
   if (apiKey !== videoOptionQuotesKey) {
     videoOptionQuotesKey = apiKey
     videoOptionQuotes.value = {}
   }
-  if (studioMode.value !== 'video' || videoCapability.value !== 'minimax' || !apiKey) return
-  const missing = selectableModelOptions.value.filter(model => isMiniMaxH3Model(model) && !(model in videoOptionQuotes.value))
+  if (studioMode.value !== 'video' || !apiKey) return
+  const missing = selectableModelOptions.value.filter(model => model !== selectedModel.value && !(model in videoOptionQuotes.value) && (
+    (videoCapability.value === 'minimax' && isMiniMaxH3Model(model)) ||
+    (videoCapability.value === 'grok' && isNativeGrokVideo(model))
+  ))
   await Promise.all(missing.map(async model => {
     try {
       const quote = await getCreatorVideoPricing(apiKey, model)
-      if (videoOptionQuotesKey === apiKey) videoOptionQuotes.value = { ...videoOptionQuotes.value, [model]: quote }
+      if (videoOptionQuotesKey === apiKey && model !== selectedModel.value) videoOptionQuotes.value[model] = quote
     } catch {
-      // The option keeps its plain name; the selected model's quote still shows below.
+      // Never substitute a different model's price if a quote fails.
     }
   }))
 }
-// Unit price for a MiniMax option: per second for 按秒 tiers, per clip for 按条.
-function miniMaxOptionPriceLabel(model: string) {
-  const tier = miniMaxH3Tier(model)
-  const quote = videoOptionQuotes.value[model] || (model === selectedModel.value ? videoPricing.value : null)
-  const prices = tier ? quote?.prices[tier.resolution] : undefined
-  if (!tier || !prices) return ''
-  const index = prices.findIndex(cost => cost != null && Number.isFinite(cost))
-  if (index < 0) return ''
-  const amount = tier.perRequest ? prices[index]! : prices[index]! / (index + 1)
-  return ` · ${formatScaled(amount, 1, 2).replace(/^\$/, '')}/${tier.perRequest ? '条' : '秒'}`
+function pricedVideoLabel(name: string, resolution: string, perRequest: boolean, amount?: number) {
+  const unit = perRequest ? '条' : '秒'
+  const cost = amount != null && Number.isFinite(amount) ? `${formatScaled(amount, 1).slice(1)}元/${unit}` : '价格待确认'
+  return `${name} · ${resolution} · 按${unit} · ${cost}`
+}
+function quotedVideoLabel(model: string, name: string, resolution: string, perRequest?: boolean) {
+  const quote = (model === selectedModel.value && videoPricing.value) || videoOptionQuotes.value[model]
+  const prices = quote?.prices[resolution]
+  const index = prices?.findIndex(cost => cost != null && Number.isFinite(cost)) ?? -1
+  const displayResolution = resolution === '1440p' ? '2K' : resolution
+  if (!prices || index < 0) return `${name} · ${displayResolution} · 价格待确认`
+  const first = prices[index]!
+  // Native Grok can be overridden by a flat per-request channel tariff.
+  if (perRequest == null) {
+    perRequest = first > 0 && prices.every(cost => cost == null || cost === first)
+    if (!perRequest && !prices.every((cost, i) => cost == null || Math.abs(cost - first * (i + 1) / (index + 1)) < 1e-8)) {
+      return `${name} · ${displayResolution} · 按时长报价`
+    }
+  }
+  return pricedVideoLabel(name, displayResolution, perRequest, perRequest ? first : first / (index + 1))
 }
 function videoResolutionPriceLabel(resolution: string) {
   if (videoPricingLoading.value) return '正在查询…'
@@ -2686,7 +2771,12 @@ async function loadVideoPricing() {
   videoPricingLoading.value = true
   try {
     const quote = await getCreatorVideoPricing(selectedApiKey.value.key, selectedModel.value, request.signal)
-    if (videoPricingRequest === request) videoPricing.value = quote
+    if (videoPricingRequest === request) {
+      videoPricing.value = quote
+      if (isMiniMaxH3Model(selectedModel.value) || isNativeGrokVideo(selectedModel.value)) {
+        videoOptionQuotes.value[selectedModel.value] = quote
+      }
+    }
   } catch {
     if (videoPricingRequest === request) videoPricingFailed.value = true
   } finally {
@@ -2766,6 +2856,18 @@ const generationElapsedDurationLabel = computed(() => formatDurationSeconds(gene
   ? Math.max(0, Math.floor((generationClock.value - generationStartedAt.value) / 1000))
   : 0))
 
+function offersGrokVideo(group: Group) {
+  const haystack = `${group.name} ${group.description || ''}`.toLowerCase()
+  if (group.grok_video_disabled || /muse/.test(haystack)) return false
+  return group.platform === 'grok' || (group.platform !== 'minimax' && group.platform !== 'deepseek' && /grok|xai/.test(haystack))
+}
+
+function retiredGrokVideo(work: CreatorHistoryItem) {
+  if (work.type !== 'video' || videoCapabilityForModel(work.model) !== 'grok') return false
+  const source = groups.value.find(group => work.groupId ? group.id === work.groupId : group.name === work.groupName)
+  return source?.grok_video_disabled || !grokVideoAvailable.value
+}
+
 function groupMatchesCurrentCapability(group: Group) {
   if (group.status !== 'active') return false
   const haystack = `${group.name} ${group.description || ''}`.toLowerCase()
@@ -2782,8 +2884,7 @@ function groupMatchesCurrentCapability(group: Group) {
     if (videoCapability.value === 'muse') {
       return group.platform === 'grok' && MUSE_VIDEO_MODEL in (group.video_model_prices?.[SEEDANCE_VIDEO_PRICE_FAMILY] || {})
     }
-    if (/muse/.test(haystack)) return false
-    return group.platform === 'grok' || (group.platform !== 'minimax' && group.platform !== 'deepseek' && /grok|xai/.test(haystack))
+    return offersGrokVideo(group)
   }
   if (imageCapability.value === 'grok') {
     // Muse groups sit on the Grok platform but only sell video.
@@ -2801,7 +2902,8 @@ function fallbackModels() {
     if (videoCapability.value === 'minimax') return miniMaxFallbackModels()
     if (videoCapability.value === 'seedance') return seedanceFallbackModels()
     if (videoCapability.value === 'muse') return [MUSE_VIDEO_MODEL]
-    return ['grok-imagine-video', 'grok-imagine-video-1.5']
+    // An empty model list must not reintroduce retired Grok models.
+    return []
   }
   if (imageCapability.value === 'grok') return ['grok-imagine-image', 'grok-imagine-image-quality']
   if (imageCapability.value === 'image2') return ['gpt-image-2']
@@ -2851,12 +2953,27 @@ function imageModelTag(work: CreatorHistoryItem) {
     : modelLabel(work.model)
 }
 
-// MiniMax entries carry each tier's own quoted unit price. Muse bills per
-// second at one resolution, so its entry carries the selected model's quote.
 function modelOptionLabel(model: string) {
-  const miniMaxTier = miniMaxH3Tier(model)
-  if (miniMaxTier) return `${miniMaxTier.optionLabel || modelLabel(model)}${miniMaxOptionPriceLabel(model)}`
   const label = modelLabel(model)
+  if (studioMode.value !== 'video') return label
+  const miniMaxTier = miniMaxH3Tier(model)
+  if (miniMaxTier) {
+    const name = label.split(' · ')[0].replace(/\s+(768p|1080p|1440p|2k)$/i, '')
+    return quotedVideoLabel(model, name, miniMaxTier.resolution, miniMaxTier.perRequest)
+  }
+  if (isNativeGrokVideo(model)) {
+    const resolution = activeVideoResolution.value
+    return quotedVideoLabel(model, label, resolution === '1080p' && !isGrokVideo15Model(model) ? '720p' : resolution)
+  }
+  const relay = model.toLowerCase().startsWith('zenveo-') || isGrokRelayVideoModel(model) ? seedanceVideoTier(model) : null
+  if (relay) {
+    // Old relay names sometimes embed an obsolete resolution and price.
+    const name = label.split(' · ')[0].replace(/[- ](480p?|720p?|1080p?|4k)$/i, '').replace(/^dola/i, 'Dola')
+    const group = selectedGroup.value
+    const price = group?.video_model_prices?.[SEEDANCE_VIDEO_PRICE_FAMILY]?.[model.toLowerCase()]
+    const amount = price == null ? undefined : price * Math.max(0, group?.rate_multiplier ?? 1)
+    return pricedVideoLabel(name, relay.resolution, relay.perRequest, amount)
+  }
   const tier = isMuseVideoModel(model) ? seedanceVideoTier(model) : null
   if (!tier) return label
   const museLabel = `Muse 视频 · ${tier.resolution} · 按秒`
@@ -2895,7 +3012,7 @@ function videoGenerationMethodLabelFor(method: VideoGenerationMethod) {
 
 function preferredModel() {
   if (studioMode.value === 'video') {
-    if (videoCapability.value === 'minimax') return miniMaxFallbackModels()[0] || ''
+    if (videoCapability.value === 'minimax') return miniMaxCatalogModels()[0]?.[0] || ''
     if (videoCapability.value === 'muse') return MUSE_VIDEO_MODEL
     return videoCapability.value === 'seedance' ? seedanceFallbackModels()[0] : 'grok-imagine-video'
   }
@@ -3023,6 +3140,7 @@ async function refreshStudio() {
       loadAllUserKeys(),
     ])
     groups.value = available
+    if (videoCapability.value === 'grok' && !grokVideoAvailable.value) videoCapability.value = 'seedance'
     apiKeys.value = activeKeys
     await historyLoad
     syncSelectedGroup()
@@ -3055,7 +3173,7 @@ function saveVideoThumbnail(work: CreatorHistoryItem, thumbnail: string) {
 // pending again and let the normal tracker load the finished video.
 function reviveClosedPageVideo(work: CreatorHistoryItem): CreatorHistoryItem {
   if (work.type !== 'video' || work.status !== 'failed' || !work.requestId
-    || work.outputs.length || work.error !== PAGE_CLOSED_MESSAGE) return work
+    || work.outputs.length || (work.error !== PAGE_CLOSED_MESSAGE && work.error !== LEGACY_VIDEO_TIMEOUT)) return work
   return { ...work, status: 'pending', error: undefined }
 }
 
@@ -4033,6 +4151,10 @@ async function runGeneration(
     if (missingOutputCount(work)) appStore.showWarning(work.error || `已生成 ${work.outputs.length} ${work.type === 'image' ? '张，部分图片' : '段，部分镜头'}生成失败`)
     else if (!task.restoredRedraws) appStore.showSuccess('作品生成完成')
   } catch (error) {
+    if (error instanceof VideoTrackingPausedError && work.requestId) {
+      await pauseVideoTracking(work, error)
+      return
+    }
     if (error instanceof VideoContentDownloadError && work.requestId && !work.outputs.length) {
       // The task finished upstream; the existing reload view fetches it again.
       work.status = 'completed'
@@ -5106,13 +5228,18 @@ function localizeNetworkError(message: string) {
   return BROWSER_NETWORK_FAILURE.test(message.trim()) ? BROWSER_NETWORK_FAILURE_MESSAGE : message
 }
 
+// Some upstream errors include a diagnostic suffix, including in older saved works.
+function withoutRequestId(message: string) {
+  return message.replace(/(?:[(（\[]\s*)?\brequest[ _-]?id\s*[:：=]\s*[\w.:-]+[)）\]]?\s*$/i, '').trimEnd()
+}
+
 function creatorGenerationErrorMessage(
   error: unknown,
   mode: StudioMode = studioMode.value,
   capability: ImageCapability = imageCapability.value,
   videoModel = '',
 ) {
-  const rawMessage = errorMessage(error, '生成失败')
+  const rawMessage = withoutRequestId(errorMessage(error, '生成失败')) || '生成失败'
   // Said as is: the generic "slow model or network" hints below would blame the model.
   if (BROWSER_NETWORK_FAILURE.test(rawMessage.trim())) return BROWSER_NETWORK_FAILURE_MESSAGE
   const message = localizeSvgGenerationError(rawMessage)
@@ -5221,7 +5348,7 @@ async function generateVideoWork(work: CreatorHistoryItem, input: VideoGeneratio
   const key = input.apiKey
   const shots = input.shots
   const multiShot = shots.length > 1
-  const relayVideo = isMiniMaxH3Model(input.model) || isSeedanceVideoModel(input.model)
+  const pollLimit = videoPollLimit(input.model)
   // Every shot runs at the same time and finishes in any order, so its state is
   // kept by original shot index. A failed shot is dropped so the finished shots
   // remain usable.
@@ -5283,7 +5410,7 @@ async function generateVideoWork(work: CreatorHistoryItem, input: VideoGeneratio
       hasExactProgress: false,
       percent: blobByShot.has(index) || failedShots.has(index) ? 100 : 0,
       progress: '',
-      startedAt: Date.now(),
+      startedAt: task.startedAt,
     })
     : task)
   task.shotTasks = shotTasks
@@ -5310,6 +5437,7 @@ async function generateVideoWork(work: CreatorHistoryItem, input: VideoGeneratio
       : sourceImage
     const referenceImageDataUrls = shot.generationMethod === 'reference' ? imageDataUrls : undefined
     shotTask.phase = 'submitting'
+    shotTask.videoStatusLabel = undefined
     shotTask.hasExactProgress = false
     if (!multiShot) task.progress = '正在提交视频任务，请稍候'
     const request = {
@@ -5366,8 +5494,7 @@ async function generateVideoWork(work: CreatorHistoryItem, input: VideoGeneratio
         }
         shotTask.phase = 'generating'
         try {
-          // Relay videos can take up to 30 minutes; keep polling longer than for Grok.
-          videoBlob = await waitForVideo(key, requestId, multiShot ? 0 : index, multiShot ? 1 : shots.length, shotTask, relayVideo ? 450 : 150)
+          videoBlob = await waitForVideo(key, requestId, multiShot ? 0 : index, multiShot ? 1 : shots.length, shotTask, pollLimit)
           break
         } catch (error) {
           // The provider could not read the reference image it was sent. That
@@ -5397,6 +5524,9 @@ async function generateVideoWork(work: CreatorHistoryItem, input: VideoGeneratio
       refreshProgress()
       await persistWork(work)
     } catch (error) {
+      // A lookup timeout says nothing about the render. Keep every submitted ID,
+      // including a slow shot in a batch, and let the other shots finish saving.
+      if (error instanceof VideoTrackingPausedError) throw error
       const original = redrawFallbacks.get(index)
       if (original) {
         // A failed redraw puts the shot's original video back in its slot.
@@ -5493,7 +5623,17 @@ async function generateVideoWork(work: CreatorHistoryItem, input: VideoGeneratio
   }
 }
 
-async function waitForVideo(apiKey: string, requestId: string, shotIndex: number, shotCount: number, task: GenerationTask, maxAttempts = 150) {
+async function pauseVideoTracking(work: CreatorHistoryItem, error: VideoTrackingPausedError) {
+  work.status = 'pending'
+  work.updatedAt = Date.now()
+  await persistWork(work)
+  applyHistoryUpdate(cloneWork(work))
+  if (disposed) return
+  videoHistoryFeedback.value = { workId: work.id, tone: 'pending', message: error.message }
+  if (selectedWork.value?.id === work.id) appStore.showWarning(error.message)
+}
+
+async function waitForVideo(apiKey: string, requestId: string, shotIndex: number, shotCount: number, task: GenerationTask, maxAttempts: number) {
   let monotonicProgress = task.percent
 
   const updateProgress = (candidate: number) => {
@@ -5501,10 +5641,17 @@ async function waitForVideo(apiKey: string, requestId: string, shotIndex: number
     task.percent = monotonicProgress
   }
 
+  const deadline = maxAttempts === RELAY_VIDEO_POLL_LIMIT ? task.startedAt + VIDEO_AUTO_SYNC_MS : Infinity
   let consecutiveStatusFailures = 0
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    if (attempt > 0) await delayUntilDisposed(4000)
+    // Slow down after about ten minutes. Long relay jobs keep their original
+    // request and can finish after the former 30-minute window.
+    if (attempt > 0) {
+      const slow = attempt >= VIDEO_POLL_LIMIT || (Number.isFinite(deadline) && Date.now() - task.startedAt >= 600_000)
+      await delayUntilDisposed(Math.min(slow ? 15_000 : 4000, Math.max(0, deadline - Date.now())))
+    }
     if (disposed) throw new Error(PAGE_CLOSED_MESSAGE)
+    if (Date.now() >= deadline) throw new VideoTrackingPausedError(VIDEO_PAUSED_MESSAGE)
     let status: Awaited<ReturnType<typeof getCreatorVideoStatus>>
     try {
       status = await getCreatorVideoStatus(apiKey, requestId)
@@ -5525,7 +5672,7 @@ async function waitForVideo(apiKey: string, requestId: string, shotIndex: number
       && rawProgress !== ''
       && Number.isFinite(Number(rawProgress))
     const reportedProgress = hasReportedProgress ? Number(rawProgress) : Number.NaN
-    if (['failed', 'error', 'cancelled', 'canceled', 'expired'].includes(normalized)) {
+    if (['failed', 'error', 'cancelled', 'canceled', 'expired', 'rejected'].includes(normalized)) {
       throw new Error(errorMessage(status.error, '视频生成失败'))
     }
     if (['completed', 'succeeded', 'success', 'done'].includes(normalized) || status.url) {
@@ -5541,37 +5688,29 @@ async function waitForVideo(apiKey: string, requestId: string, shotIndex: number
     // real 1-99 progress value. Treat that as rendering, but keep queued 0/100
     // values indeterminate because providers also use them as state markers.
     const hasUsableReportedProgress = hasReportedProgress && reportedProgress >= 1 && reportedProgress < 100
-    const isGenerating = isGeneratingStatus || hasUsableReportedProgress || (!isQueued && hasReportedProgress)
+    const isGenerating = isGeneratingStatus || hasUsableReportedProgress
     task.phase = 'generating'
-    task.hasExactProgress = isGenerating
-    if (task.hasExactProgress) {
-      const shotStartProgress = Math.min(99, Math.round(shotIndex / shotCount * 100) + 1)
-      updateProgress(shotStartProgress)
-      // A few providers reuse 100 as a queue/state code before rendering starts.
-      // Ignore it for every non-terminal response and reserve 100% for completion.
-      if (reportedProgress >= 1 && reportedProgress < 100) {
-        const exactShotProgress = Math.max(0, reportedProgress)
-        updateProgress(Math.round((shotIndex + exactShotProgress / 100) / shotCount * 100))
-      } else {
-        // Some providers expose only processing/completed states. Advance a
-        // conservative estimate so the UI does not sit at 1% and jump to 100%.
-        const elapsedSeconds = Math.max(0, (Date.now() - task.startedAt) / 1000 - 6)
-        const estimatedShotProgress = Math.min(95, Math.max(
-          1,
-          Math.round(1 + 94 * Math.pow(Math.min(1, elapsedSeconds / 90), 1.5)),
-        ))
-        updateProgress(Math.round((shotIndex + estimatedShotProgress / 100) / shotCount * 100))
-      }
+    task.hasExactProgress = hasUsableReportedProgress
+    if (hasUsableReportedProgress) {
+      updateProgress(Math.min(99, Math.round((shotIndex + reportedProgress / 100) / shotCount * 100)))
     }
+    // ZenVeo can return in_progress + 0 for the entire render. Elapsed time
+    // cannot tell us the percentage. Only show the last successful check.
+    const stateLabel = isGenerating ? '上游生成中' : isQueued ? '已提交，正在排队' : '等待上游返回结果'
+    const checkedAt = Date.now()
+    const longWait = checkedAt - task.startedAt >= 600_000
+    task.videoStatusLabel = isQueued && !isGenerating && !longWait
+      ? stateLabel
+      : `${stateLabel} · ${formatVideoStatusCheckTime(checkedAt)} 已同步${longWait ? '，无需重复提交' : ''}`
     task.progress = shotCount > 1
       ? isGenerating
         ? `正在按镜头顺序生成画面 · ${shotIndex + 1} / ${shotCount}`
         : `镜头 ${shotIndex + 1} 正在排队 · 共 ${shotCount} 个镜头`
       : isGenerating
         ? '正在按镜头顺序生成画面，请稍候'
-        : '任务正在排队，请稍候'
+        : isQueued ? '任务正在排队，请稍候' : '正在同步视频任务状态'
   }
-  throw new Error('视频生成等待超时，请稍后刷新历史记录')
+  throw new VideoTrackingPausedError('上游尚未返回结果，已暂停自动查询。原任务已保存，请稍后同步状态，无需重新生成。')
 }
 
 // Provider videos often carry one keyframe every ~10 s, which makes dragging the
@@ -5839,7 +5978,7 @@ async function selectWork(work: CreatorHistoryItem) {
   selectedWork.value = work
   if (videoHistoryFeedback.value?.workId !== work.id) videoHistoryFeedback.value = null
   const needsMergedVideo = hasCompleteVideo(work) && !work.mergedOutput
-  const shouldRefreshVideo = !activeGenerations.has(work.id) && work.type === 'video'
+  const shouldRefreshVideo = !videoAutoSyncExpired(work) && !activeGenerations.has(work.id) && work.type === 'video'
     && Boolean(work.requestId)
     && (work.status === 'pending' || !work.outputs.length || needsMergedVideo)
   // A pending video tracks its server task in the background, so opening it
@@ -5918,7 +6057,7 @@ const trackedVideoIds = new Set<string>()
 function trackPendingVideo(work: CreatorHistoryItem) {
   if (trackedVideoIds.has(work.id)) return true
   if (disposed || work.type !== 'video' || work.status !== 'pending' || !work.requestId
-    || activeGenerations.has(work.id) || hasPendingShotQueue(work)) return false
+    || activeGenerations.has(work.id) || hasPendingShotQueue(work) || videoAutoSyncExpired(work)) return false
   const key = findKeyForWork(work)
   if (!key) return false
   if (videoHistoryFeedback.value?.workId === work.id) videoHistoryFeedback.value = null
@@ -6007,7 +6146,7 @@ async function refreshVideoWork(work: CreatorHistoryItem, quiet = false, resume 
   try {
     const outputs: string[] = []
     const outputBlobs: Blob[] = []
-    const keptRequestIds: string[] = []
+    let keptRequestIds: string[] = []
     const keptShotIndexes: number[] = []
     let pending = false
     let pendingProgress: number | undefined
@@ -6016,10 +6155,22 @@ async function refreshVideoWork(work: CreatorHistoryItem, quiet = false, resume 
     // Only works that track per-shot outputs may keep finished shots when a
     // later shot fails; older records still fail as a whole.
     const tracksShots = Boolean(work.shotOutputIndexes) && requestIds.length === work.shotOutputIndexes?.length
+    const pausedQueue = tracksShots && work.shotQueue && videoAutoSyncExpired(work) ? work.shotQueue : undefined
+    const failedIndexes = new Set(pausedQueue?.failedIndexes)
     for (const [requestIndex, requestId] of requestIds.entries()) {
+      // Completed shots are stored first. Don't depend on their upstream files
+      // still being available when syncing the remaining shots an hour later.
+      const saved = pausedQueue && work.videoBlobs?.[requestIndex]
+      if (saved) {
+        keptRequestIds.push(requestId)
+        keptShotIndexes.push(work.shotOutputIndexes![requestIndex])
+        loadedBlobs.set(requestId, saved)
+        continue
+      }
       const status = await withVideoLookupRetry(() => getCreatorVideoStatus(key.key, requestId))
       const normalized = String(status.status || '').toLowerCase()
-      if (['failed', 'error', 'cancelled', 'canceled', 'expired'].includes(normalized)) {
+      if (['failed', 'error', 'cancelled', 'canceled', 'expired', 'rejected'].includes(normalized)) {
+        if (pausedQueue) failedIndexes.add(work.shotOutputIndexes![requestIndex])
         failedError = normalized === 'expired'
           ? `${evictedVideoNote(work)}该视频任务已过期，无法继续查询。请带回原参数重新生成。`
           : videoHistoryErrorMessage(status.error, '视频生成失败，请带回原参数重试。')
@@ -6030,19 +6181,39 @@ async function refreshVideoWork(work: CreatorHistoryItem, quiet = false, resume 
       if (['completed', 'succeeded', 'success', 'done'].includes(normalized) || status.url) {
         const blob = await seekableVideo(await withVideoLookupRetry(() => getCreatorVideoContent(key.key, requestId)))
         loadedBlobs.set(requestId, blob)
-        outputBlobs.push(blob)
-        outputs.push(createTrackedObjectUrl(blob))
       } else {
         if (!pending && Number(status.progress) >= 1 && Number(status.progress) < 100) pendingProgress = Math.round(Number(status.progress))
         pending = true
       }
     }
+    if (pausedQueue) {
+      // Preserve the output/index pairing while waiting. Once all shots finish,
+      // compose in shot order even when the final shot arrived first.
+      const ordered = keptRequestIds.map((id, index) => ({ id, shot: keptShotIndexes[index] }))
+        .sort((a, b) => Number(loadedBlobs.has(b.id)) - Number(loadedBlobs.has(a.id)) || a.shot - b.shot)
+      work.shotOutputIndexes = ordered.map(item => item.shot)
+      keptRequestIds = ordered.map(item => item.id)
+      work.requestId = keptRequestIds.join(',') || work.requestId
+      work.shotQueue = pending ? {
+        ...pausedQueue, nextIndex: ordered.find(item => !loadedBlobs.has(item.id))!.shot,
+        failedIndexes: [...failedIndexes], failureReason: failedError || pausedQueue.failureReason,
+      } : undefined
+      if (!pending && failedIndexes.size) failedError ||= pausedQueue.failureReason || '部分镜头未生成'
+    }
+    for (const id of keptRequestIds) {
+      const blob = loadedBlobs.get(id)
+      if (!blob) continue
+      outputBlobs.push(blob)
+      outputs.push(createTrackedObjectUrl(blob))
+    }
     if (failedError && (!tracksShots || !keptRequestIds.length)) {
       work.status = 'failed'
       work.error = failedError
-    } else if (failedError) {
-      work.requestId = keptRequestIds.join(',')
-      work.shotOutputIndexes = keptShotIndexes
+    } else if (failedError && !(pausedQueue && pending)) {
+      if (!pausedQueue) {
+        work.requestId = keptRequestIds.join(',')
+        work.shotOutputIndexes = keptShotIndexes
+      }
       const total = resultOutputCount(work)
       work.error = `已生成 ${keptRequestIds.length} / ${total} 段，其余 ${total - keptRequestIds.length} 段生成失败：${failedError}`
     }
@@ -6070,7 +6241,7 @@ async function refreshVideoWork(work: CreatorHistoryItem, quiet = false, resume 
     if (work.status === 'failed') {
       videoHistoryFeedback.value = null
       if (!quiet) appStore.showError(work.error || '视频生成失败，请带回原参数重试。')
-    } else if (pending && resume) {
+    } else if (pending && resume && !videoAutoSyncExpired(work)) {
       resumeWork = historyItems.value.find(item => item.id === work.id) || work
     } else if (pending) {
       const progressNote = pendingProgress === undefined ? '' : `，当前进度 ${pendingProgress}%`
@@ -6118,14 +6289,14 @@ async function resumeVideoTracking(work: CreatorHistoryItem, apiKey: string, loa
     hasExactProgress: false,
     percent: 0,
     progress: '正在同步视频任务进度',
-    startedAt: work.createdAt,
+    startedAt: videoRunStart(work),
   })
   activeGenerations.set(work.id, task)
   generationClock.value = Date.now()
   if (generationTimer === undefined) {
     generationTimer = window.setInterval(() => { generationClock.value = Date.now() }, 1000)
   }
-  const relayVideo = isMiniMaxH3Model(work.model) || isSeedanceVideoModel(work.model)
+  const pollLimit = videoPollLimit(work.model)
   let failed = false
   try {
     let blobs: Blob[] = []
@@ -6134,7 +6305,7 @@ async function resumeVideoTracking(work: CreatorHistoryItem, apiKey: string, loa
         blobs = []
         for (const [index, requestId] of requestIds.entries()) {
           const blob = loadedBlobs.get(requestId)
-            ?? await waitForVideo(apiKey, requestId, index, requestIds.length, task, relayVideo ? 450 : 150)
+            ?? await waitForVideo(apiKey, requestId, index, requestIds.length, task, pollLimit)
           loadedBlobs.set(requestId, blob)
           blobs.push(blob)
         }
@@ -6143,7 +6314,8 @@ async function resumeVideoTracking(work: CreatorHistoryItem, apiKey: string, loa
         // A status endpoint that is briefly unreachable says nothing about the
         // task; keep showing the sync progress and try again instead of an error.
         if (disposed || !(error instanceof VideoStatusLookupError) || round >= VIDEO_TRACKING_RETRY_DELAYS_MS.length) throw error
-        const waitMs = VIDEO_TRACKING_RETRY_DELAYS_MS[round]
+        const waitMs = Math.min(VIDEO_TRACKING_RETRY_DELAYS_MS[round], pollLimit === RELAY_VIDEO_POLL_LIMIT
+          ? Math.max(0, task.startedAt + VIDEO_AUTO_SYNC_MS - Date.now()) : Infinity)
         task.progress = `任务状态暂时无法查询，${waitMs / 1000} 秒后自动重试`
         await delayUntilDisposed(waitMs)
         if (disposed) throw error
@@ -6176,12 +6348,12 @@ async function resumeVideoTracking(work: CreatorHistoryItem, apiKey: string, loa
   }
   // Let the one-off check classify upstream failures, expiry and timeouts;
   // background trackers of works the user is not viewing stay quiet.
-  if (failed) {
+  if (failed && !videoAutoSyncExpired(work)) {
     // Only one check runs at a time; wait for another work's check instead of skipping.
     while (checkingVideoHistory.value && !disposed) await delayUntilDisposed(300)
     if (disposed) return
     const latest = historyItems.value.find(item => item.id === work.id) || work
-    await refreshVideoWork(latest, selectedWork.value?.id !== work.id, false)
+    if (!videoAutoSyncExpired(latest)) await refreshVideoWork(latest, selectedWork.value?.id !== work.id, false)
   }
 }
 
@@ -6202,7 +6374,11 @@ const resumingVideoShotQueues = new Set<string>()
 // A page refresh stops a multi-shot work between shots. Collect the shots the
 // previous page submitted, then submit the ones it did not reach.
 async function resumeVideoShotQueue(work: CreatorHistoryItem) {
-  if (resumingVideoShotQueues.has(work.id) || activeGenerations.has(work.id) || disposed) return
+  if (resumingVideoShotQueues.has(work.id) || activeGenerations.has(work.id) || disposed || videoAutoSyncExpired(work)) return
+  if (retiredGrokVideo(work)) {
+    videoHistoryFeedback.value = { workId: work.id, tone: 'error', message: 'Grok 视频已下架，无法继续生成剩余镜头。' }
+    return
+  }
   const key = findKeyForWork(work)
   if (!key) {
     videoHistoryFeedback.value = { workId: work.id, tone: 'error', message: '未找到该作品分组对应的可用 Key，暂时无法继续生成剩余镜头。' }
@@ -6216,7 +6392,7 @@ async function resumeVideoShotQueue(work: CreatorHistoryItem) {
     // Another window may have finished the work while this one waited.
     const latest = await creatorHistory.get(work.id)
     const queue = latest?.shotQueue
-    if (disposed || !latest || latest.status !== 'pending' || !queue || activeGenerations.has(work.id)) return
+    if (disposed || !latest || latest.status !== 'pending' || !queue || activeGenerations.has(work.id) || videoAutoSyncExpired(latest)) return
     applyHistoryUpdate(latest)
     target = historyItems.value.find(item => item.id === work.id) || latest
     const shotCount = target.shotCount || target.shotPrompts?.length || 0
@@ -6242,7 +6418,7 @@ async function resumeVideoShotQueue(work: CreatorHistoryItem) {
       hasExactProgress: false,
       percent: Math.round(outputBlobs.length / shots.length * 100),
       progress: '正在继续生成剩余镜头',
-      startedAt: target.createdAt,
+      startedAt: videoRunStart(target),
     })
     activeGenerations.set(target.id, task)
     generationClock.value = Date.now()
@@ -6268,6 +6444,10 @@ async function resumeVideoShotQueue(work: CreatorHistoryItem) {
     if (missingOutputCount(target)) appStore.showWarning(target.error || `已生成 ${target.outputs.length} 段，部分镜头生成失败`)
     else appStore.showSuccess('作品生成完成')
   } catch (error) {
+    if (error instanceof VideoTrackingPausedError && target.requestId) {
+      await pauseVideoTracking(target, error)
+      return
+    }
     target.updatedAt = Date.now()
     if (!disposed) {
       target.status = 'failed'
@@ -6309,7 +6489,7 @@ function isMissingVideoRequest(error: unknown) {
 // Relays answer a task the provider gave up on with an English sentence.
 function localizeVideoTaskError(message: string) {
   // Works saved before failures were translated still hold the browser's English text.
-  message = localizeNetworkError(message)
+  message = localizeNetworkError(withoutRequestId(message))
   if (PROVIDER_IMAGE_FETCH_FAILURE.test(message)) {
     return '上游读取参考图失败，系统已自动重新提交仍未成功。请稍后点击“重新生成”；若反复出现，请换一张图片（建议 JPG / PNG）或切换创作分组。'
   }
@@ -6482,7 +6662,7 @@ async function restoreWorkSettings(work: CreatorHistoryItem) {
     clearReferenceImages()
 
     if (work.type === 'video') {
-      videoCapability.value = videoCapabilityForModel(work.model)
+      videoCapability.value = retiredGrokVideo(work) ? 'seedance' : videoCapabilityForModel(work.model)
     }
     if (work.type === 'image') {
       imageCapability.value = work.imageCapability || inferImageCapability(work)
@@ -6558,7 +6738,10 @@ async function restoreWorkSettings(work: CreatorHistoryItem) {
     await loadModels()
     if (sequence !== restoreSettingsSequence) return
     restoreSettingsScroll = captureSettingsScroll()
-    if (work.model) {
+    if (retiredGrokVideo(work)) {
+      // Keep history viewable, but require an explicit choice before billing another model.
+      selectedModel.value = ''
+    } else if (work.model) {
       if (!modelOptions.value.includes(work.model)) modelOptions.value = [work.model, ...modelOptions.value]
       selectedModel.value = work.model
     }
@@ -6653,7 +6836,7 @@ async function reuseWork(work: CreatorHistoryItem) {
 // longer be submitted as-is (references not kept in history, model gone),
 // they stay in the editor for the user to fix instead.
 async function regenerateWork(work: CreatorHistoryItem) {
-  if (restoringWorkSettings.value) return
+  if (restoringWorkSettings.value || retiredGrokVideo(work)) return
   await restoreWorkSettings(work)
   if (selectedWork.value?.id !== work.id) return
   const restoredReferenceCount = studioMode.value === 'video' && professionalVideo.value
@@ -6956,7 +7139,7 @@ const shotProgress = computed(() => {
     else if (/重试/.test(shot.progress)) progress.set(index, { label: shot.progress.replace(/^镜头 \d+ /, '') })
     else if (shot.phase === 'submitting') progress.set(index, { label: '正在提交任务' })
     else if (shot.percent >= 100) progress.set(index, { label: '已生成，正在加载视频', percent: 100 })
-    else if (!shot.hasExactProgress) progress.set(index, { label: '已提交，正在排队' })
+    else if (!shot.hasExactProgress) progress.set(index, { label: shot.videoStatusLabel || '已提交，正在排队' })
     else progress.set(index, { label: `生成中 ${shot.percent}%`, percent: shot.percent })
   }
   return progress
@@ -7051,14 +7234,14 @@ function redrawVideoShot(work: CreatorHistoryItem, shotIndex: number) {
 // A shot can be regenerated whenever its work is idle, and also while other
 // shots of the same work are being regenerated in place: it joins that run.
 function canRedrawVideo(work: CreatorHistoryItem) {
-  return work.type === 'video' && (joinableVideoWorkIds.has(work.id) || (work.status !== 'pending' && !activeGenerations.has(work.id)))
+  return work.type === 'video' && !retiredGrokVideo(work) && (joinableVideoWorkIds.has(work.id) || (work.status !== 'pending' && !activeGenerations.has(work.id)))
 }
 
 // Generates the chosen missing shots again inside the same work, like a failed
 // image slot: finished shots stay where they are, the new shots fill their own
 // positions, and the complete video is stitched again once they finish.
 async function regenerateVideoShots(work: CreatorHistoryItem, requestedIndexes: number[], options: { redraw?: boolean } = {}) {
-  if (work.type !== 'video') return
+  if (work.type !== 'video' || retiredGrokVideo(work)) return
   const run = videoRuns.get(work.id)
   if (run) return joinVideoRun(run, requestedIndexes, Boolean(options.redraw))
   if (work.status === 'pending' || activeGenerations.has(work.id)) return
@@ -7130,6 +7313,7 @@ async function regenerateVideoShots(work: CreatorHistoryItem, requestedIndexes: 
     retryWork.apiKeyId = sourceKey.id
     retryWork.groupId = sourceGroup.id
     retryWork.groupName = sourceGroup.name
+    retryWork.videoRunStartedAt = now
     retryWork.videoBlobs = finishedBlobs.length ? finishedBlobs.filter((_, position) => kept[position]) : retryWork.videoBlobs
     retryWork.outputs = work.outputs.filter((_, position) => kept[position])
     retryWork.updatedAt = now
@@ -7349,6 +7533,10 @@ async function reuseForAnotherModel(work: CreatorHistoryItem | null) {
   await nextTick()
   // On mobile the button sits far down the result; start again from the page top.
   revealCanvasOnMobile(true)
+  if (retiredGrokVideo(work)) {
+    appStore.showWarning('Grok 视频已下架，已带入提示词，请选择其他视频模型')
+    return
+  }
   appStore.showSuccess(model ? `已带入提示词和参数，当前模型为「${model}」` : '已带入提示词和参数')
 }
 

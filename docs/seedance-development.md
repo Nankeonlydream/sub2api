@@ -2,12 +2,14 @@
 
 本文面向使用 `catbee.online` 和平台 API Key 的开发者：先读取当前 Key 可调用的模型，选择 Seedance，再提交视频任务、轮询状态并下载成品。API Key 由网站账号创建；请勿把 Key 写进网页前端、公开代码或日志。
 
+> 新站 `zenveo-` 型号参见 [ZenVeo 迁移与兼容说明](seedance-zenveo.md)。它们使用独立目录 `zenveo_entries`，支持的参考素材和上传方式与旧站不同，完成状态为 `completed`。
+
 ## 快速流程
 
 ```text
 API Key -> GET /v1/models -> 选 Seedance model ID
          -> POST /v1/videos -> 保存 task_id
-         -> GET /v1/videos/{task_id} -> succeeded
+         -> GET /v1/videos/{task_id} -> succeeded / completed
          -> GET /v1/videos/{task_id}/content -> 视频文件
 ```
 
@@ -92,7 +94,7 @@ curl -X POST "$CATBEE_BASE_URL/videos" \
 - `ratio`：画幅比例，例如 `16:9`、`9:16`；也接受 `aspect_ratio`。
 - `resolution`：分辨率，例如 `720p`。Seedance 中继型号固定分辨率，需与模型能力一致。
 - `images`：可选，公网可读取的 HTTPS 图片 URL 数组；只有支持参考图的型号才能使用。
-- `start_frame` / `end_frame`、`reference_videos`、`reference_audios`、`generate_audio`：仅在模型能力明确支持时传入。当前 Creator Studio 使用的 Seedance 中继不支持参考视频。
+- `start_frame` / `end_frame`、`reference_videos`、`reference_audios`、`generate_audio`：仅在模型能力明确支持时传入。旧站 Seedance 中继不支持参考视频；ZenVeo 部分型号支持通过 API 传参考视频直链。
 
 一次请求创建一个视频；不要传 `n`，或将其设为 `1`。创建响应中的 `task_id`、`request_id` 或 `id` 是后续查询任务所需的标识，请立即保存。
 

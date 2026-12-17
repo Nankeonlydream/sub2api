@@ -55,6 +55,7 @@ type UpstreamModelMetadataSnapshot struct {
 
 type UpstreamModelCatalog struct {
 	Models               []string                         `json:"models"`
+	ModelMapping         map[string]string                `json:"model_mapping,omitempty"`
 	Metadata             map[string]UpstreamModelMetadata `json:"metadata,omitempty"`
 	Warnings             []UpstreamModelSyncWarning       `json:"warnings,omitempty"`
 	DiscoverySource      string                           `json:"discovery_source,omitempty"`
@@ -239,6 +240,9 @@ func visibleUpstreamModelIDs(account *Account, models []string) []string {
 // snapshot. When no model is complete, the existing account snapshot is left
 // untouched.
 func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, account *Account) (*UpstreamModelCatalog, error) {
+	if isZenVeoVideoAccount(account) {
+		return s.fetchZenVeoVideoModelCatalog(ctx, account)
+	}
 	_, requiredProxy, err := s.modelCatalogMaintenanceProxy(ctx, account)
 	if err != nil {
 		return nil, err

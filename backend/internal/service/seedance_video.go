@@ -97,10 +97,16 @@ func zhOnly(resolution string, perRequest bool, allowed ...int) seedanceVideoTie
 // lookupSeedanceVideoTier consults the administrator's saved catalog when there
 // is one (seedance_catalog.go), else the built-in seedanceVideoTiers.
 func lookupSeedanceVideoTier(model string) (seedanceVideoTier, bool) {
+	key := strings.ToLower(strings.TrimSpace(model))
+	if isZenVeoVideoModelID(key) {
+		entry, ok := zenVeoVideoModels[key]
+		tier := entry.tier()
+		tier.Zhongheng = false
+		return tier, ok
+	}
 	// Billing and request checks pass through here, so a catalog saved on another
 	// node reaches this one even if nobody opens Creator Studio.
 	refreshSeedanceCatalogIfStale()
-	key := strings.ToLower(strings.TrimSpace(model))
 	if catalog := activeSeedanceCatalog.Load(); catalog != nil {
 		tier, ok := catalog.tiers[key]
 		return tier, ok
@@ -172,6 +178,11 @@ func ParseSeedanceVideoRequest(body []byte) (GrokMediaRequestInfo, error) {
 	}
 	info.Resolution, info.DurationSeconds, info.Prompt = tier.Resolution, duration, prompt.String()
 	info.AspectRatio = gjson.GetBytes(body, "aspect_ratio").String()
+	if isZenVeoVideoModelID(info.Model) {
+		fields, err := parseZenVeoVideoFields(body, zenVeoVideoModels[strings.ToLower(info.Model)])
+		info.InputImageURLs, info.AspectRatio = fields.images, fields.ratio
+		return info, err
+	}
 	// Collect reference images (gateway and references.* forms) for moderation.
 	for _, path := range []string{"images", "references.images", "references.image"} {
 		for _, item := range gjson.GetBytes(body, path).Array() {
@@ -210,7 +221,7 @@ func QuoteSeedanceVideo(prices map[string]map[string]float64, model string, seco
 // The requested and upstream model must be the same catalog ID: the ID decides
 // the billed unit, seconds and resolution.
 func prepareSeedanceVideoCreateBody(body []byte, info GrokMediaRequestInfo, upstreamModel string) ([]byte, error) {
-	if !IsSeedanceVideoModel(upstreamModel) {
+	if isZenVeoVideoModelID(info.Model) || !IsSeedanceVideoModel(upstreamModel) {
 		return nil, fmt.Errorf("this video relay only supports Seedance models")
 	}
 	if !strings.EqualFold(strings.TrimSpace(upstreamModel), info.Model) {
@@ -305,8 +316,15 @@ var seedanceVideoRelay = openAIVideosRelay{
 }
 
 func (s *OpenAIGatewayService) ForwardSeedanceVideo(ctx context.Context, c *gin.Context, account *Account, endpoint GrokMediaEndpoint, taskID string, body []byte) (*OpenAIForwardResult, error) {
+	return s.forwardOpenAIVideosRelay(ctx, c, seedanceVideoRelayForAccount(account), account, endpoint, taskID, body)
+}
+
+func seedanceVideoRelayForAccount(account *Account) openAIVideosRelay {
+	if isZenVeoVideoAccount(account) && account.Platform == PlatformDeepseek {
+		return zenVeoVideoRelay
+	}
 	if isMuseVideoAccount(account) {
-		return s.forwardOpenAIVideosRelay(ctx, c, museVideoRelay, account, endpoint, taskID, body)
+		return museVideoRelay
 	}
 	relay := seedanceVideoRelay
 	// Status and content lookups carry only the task ID; they reach the account
@@ -314,5 +332,5 @@ func (s *OpenAIGatewayService) ForwardSeedanceVideo(ctx context.Context, c *gin.
 	if isZhonghengAccount(account) {
 		relay.UploadDataImages, relay.ContentFromStatus = true, true
 	}
-	return s.forwardOpenAIVideosRelay(ctx, c, relay, account, endpoint, taskID, body)
+	return relay
 }

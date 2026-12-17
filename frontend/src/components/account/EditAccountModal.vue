@@ -468,7 +468,8 @@
               ref="grokApiKeyWhitelistRef"
               v-show="modelRestrictionMode === 'whitelist'"
               v-model="allowedModels"
-              v-model:model-mappings="modelMappings"
+              :model-mappings="modelMappings"
+              @update:model-mappings="applySyncedMappings"
               :platform="editingAccount?.platform || 'anthropic'"
               :account-id="platformChanged ? undefined : editingAccount?.id"
               :preserve-local-models="editingAccount.platform === 'grok'"
@@ -488,6 +489,16 @@
 
             <!-- Mapping Mode -->
             <div v-else :data-testid="editingAccount.platform === 'grok' ? 'grok-model-mapping-editor' : undefined">
+              <button
+                v-if="canSyncZenVeoMappings"
+                type="button"
+                data-testid="zenveo-sync-mapping"
+                class="mb-3 rounded-lg border border-emerald-200 px-3 py-1.5 text-sm text-emerald-600 disabled:opacity-50"
+                :disabled="grokApiKeyWhitelistRef?.isSyncingUpstream"
+                @click="grokApiKeyWhitelistRef?.syncUpstreamModels()"
+              >
+                {{ t(grokApiKeyWhitelistRef?.isSyncingUpstream ? 'admin.accounts.syncUpstreamModelsLoading' : 'admin.accounts.syncUpstreamModels') }}
+              </button>
               <div :class="editingAccount.platform === 'grok' ? 'mb-3' : 'mb-3 rounded-lg bg-purple-50 p-3 dark:bg-purple-900/20'">
                 <p :class="editingAccount.platform === 'grok' ? 'text-xs text-gray-500 dark:text-dark-400' : 'text-xs text-purple-700 dark:text-purple-400'">
                   <svg
@@ -4812,6 +4823,17 @@ const syncGrokDiagnostics = async () => {
 }
 
 const grokApiKeyWhitelistRef = ref<InstanceType<typeof ModelWhitelistSelector> | null>(null)
+function applySyncedMappings(mappings: ModelMapping[]) {
+  modelMappings.value = mappings
+  if (canSyncZenVeoMappings.value && mappings.length) modelRestrictionMode.value = 'mapping'
+}
+const canSyncZenVeoMappings = computed(() => {
+  const account = editingAccount.value
+  if (platformChanged.value || account?.type !== 'apikey' || editApiKey.value.trim()) return false
+  if (account.platform !== 'deepseek' && !(account.platform === 'minimax' && editAccountMode.value === 'payg')) return false
+  const saved = String(account.credentials?.base_url || '').trim().replace(/\/+$/, '')
+  return /^https:\/\/(?:zenveo\.vip|www\.v6k\.top)(?::443)?(?:\/v1)?$/i.test(saved) && editBaseUrl.value.trim().replace(/\/+$/, '') === saved
+})
 const grokOAuthWhitelistRef = ref<InstanceType<typeof ModelWhitelistSelector> | null>(null)
 const activeGrokWhitelist = computed(() => editingAccount.value?.type === 'oauth'
   ? grokOAuthWhitelistRef.value : grokApiKeyWhitelistRef.value)

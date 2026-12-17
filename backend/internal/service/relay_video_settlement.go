@@ -195,11 +195,9 @@ func (s *OpenAIGatewayService) pollRelayVideoSettlement(ctx context.Context, tas
 	if account == nil {
 		return "", errors.New("bound video account unavailable")
 	}
-	relay := seedanceVideoRelay
+	relay := seedanceVideoRelayForAccount(account)
 	if strings.HasPrefix(task.TaskID, "minimax-h3:") {
-		relay = miniMaxH3Relay
-	} else if isMuseVideoAccount(account) {
-		relay = museVideoRelay
+		relay = miniMaxH3RelayForAccount(account)
 	}
 	base, err := s.validateUpstreamBaseURL(account.GetCredential("base_url"))
 	if err != nil {
@@ -235,8 +233,12 @@ func (s *OpenAIGatewayService) pollRelayVideoSettlement(ctx context.Context, tas
 	if len(body) > 1<<20 || !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
 		return "", errors.New("invalid video status response")
 	}
-	id := gjson.GetBytes(body, "id").String()
-	if id == "" {
+	rawID := gjson.GetBytes(body, "id")
+	if relay.RequireStatusID && rawID.Type != gjson.String {
+		return "", errors.New("invalid video status task ID")
+	}
+	id := rawID.String()
+	if id == "" && !relay.RequireStatusID {
 		id = gjson.GetBytes(body, "task_id").String()
 	}
 	if id == "" || id != strings.TrimPrefix(task.TaskID, relay.TaskPrefix) {

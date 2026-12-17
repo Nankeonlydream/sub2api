@@ -542,7 +542,7 @@
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
     <NewAPIUpstreamConfigDialog v-if="authStore.isAdmin" :show="newAPIConfigAccount !== null" :account="newAPIConfigAccount" @close="newAPIConfigAccount = null" @saved="reload" />
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="retryProxyCatalog" @close="showCreate = false" @created="handleAccountsCreated" />
+    <CreateAccountModal :show="showCreate" :zen-veo-preset="zenVeoPreset" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="retryProxyCatalog" @close="showCreate = false" @created="handleAccountsCreated" />
     <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="retryProxyCatalog" @close="showEdit = false" @updated="handleAccountUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" @tested="reload" />
@@ -724,6 +724,8 @@ const handleConfigureNewAPIUpstream = (account: Account) => {
   }
 }
 const showCreate = ref(false)
+const zenVeoPreset = ref<boolean | 'minimax'>(false)
+watch(showCreate, open => { if (!open) zenVeoPreset.value = false })
 const showEdit = ref(false)
 const showSync = ref(false)
 const showImportData = ref(false)
@@ -3109,6 +3111,12 @@ onMounted(async () => {
     groups.value = groupsResult.value
   } else {
     console.error('Failed to load groups:', groupsResult.reason)
+  }
+  // Only open a blank draft. Never take a credential, destination or group from the URL.
+  const draft = new URLSearchParams(window.location.search).get('create')
+  if (authStore.isAdmin && !showCreate.value && (draft === 'zenveo' || draft === 'zenveo-h3')) {
+    zenVeoPreset.value = draft === 'zenveo-h3' ? 'minimax' : true
+    showCreate.value = true
   }
   window.addEventListener('scroll', handleScroll, true)
   window.addEventListener('resize', handleViewportResize)

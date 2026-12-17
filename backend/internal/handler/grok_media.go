@@ -94,6 +94,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
+	// A chat or image model must not be used to submit to a retired video endpoint.
+	if (endpoint == service.GrokMediaEndpointVideosGenerations || endpoint == service.GrokMediaEndpointVideosEdits || endpoint == service.GrokMediaEndpointVideosExtensions) && apiKey.Group.GrokVideoDisabled() {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Grok video is not available in this group")
+		return
+	}
 	if endpoint.IsOpenAIVideo() && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformQwen {
 		platform = service.PlatformQwen
 		noAccountCode, noAccountMessage = "qwen_video_unavailable", "No eligible Qwen video account"

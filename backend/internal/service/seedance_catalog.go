@@ -62,8 +62,9 @@ var seedanceCatalogAspectRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", 
 // Customized is false while the built-in catalog applies; clients then use
 // their own copy of it, which carries the display names and notes.
 type SeedanceCatalogState struct {
-	Customized bool                   `json:"customized"`
-	Entries    []SeedanceCatalogEntry `json:"entries"`
+	Customized    bool                   `json:"customized"`
+	Entries       []SeedanceCatalogEntry `json:"entries"`
+	ZenVeoEntries []SeedanceCatalogEntry `json:"zenveo_entries,omitempty"`
 }
 
 type seedanceCatalogSnapshot struct {
@@ -130,7 +131,7 @@ func (s *SettingService) syncSeedanceCatalog(ctx context.Context) error {
 }
 
 func emptySeedanceCatalogState() SeedanceCatalogState {
-	return SeedanceCatalogState{Entries: []SeedanceCatalogEntry{}}
+	return SeedanceCatalogState{Entries: []SeedanceCatalogEntry{}, ZenVeoEntries: zenVeoSeedanceCatalogEntries()}
 }
 
 func (e SeedanceCatalogEntry) tier() seedanceVideoTier {
@@ -162,7 +163,7 @@ func CurrentSeedanceCatalog() SeedanceCatalogState {
 	if snapshot == nil {
 		return emptySeedanceCatalogState()
 	}
-	return SeedanceCatalogState{Customized: true, Entries: slices.Clone(snapshot.entries)}
+	return SeedanceCatalogState{Customized: true, Entries: slices.Clone(snapshot.entries), ZenVeoEntries: zenVeoSeedanceCatalogEntries()}
 }
 
 func seedanceCatalogError(index int, format string, args ...any) error {
@@ -184,6 +185,9 @@ func NormalizeSeedanceCatalog(in []SeedanceCatalogEntry) ([]SeedanceCatalogEntry
 		entry.Model = strings.ToLower(strings.TrimSpace(entry.Model))
 		if !validAPIKeyModelID(entry.Model) {
 			return nil, seedanceCatalogError(i, "model ID must contain 1 to 200 bytes without whitespace or control characters")
+		}
+		if isZenVeoVideoModelID(entry.Model) {
+			return nil, seedanceCatalogError(i, "the zenveo- prefix is reserved for the synced ZenVeo catalog")
 		}
 		if _, isH3 := lookupMiniMaxH3Tier(entry.Model); isH3 {
 			return nil, seedanceCatalogError(i, "model ID %q belongs to the MiniMax-H3 relay", entry.Model)
@@ -261,7 +265,7 @@ func (s *SettingService) GetSeedanceCatalog(ctx context.Context) (SeedanceCatalo
 	if err != nil {
 		return emptySeedanceCatalogState(), err
 	}
-	return SeedanceCatalogState{Customized: true, Entries: entries}, nil
+	return SeedanceCatalogState{Customized: true, Entries: entries, ZenVeoEntries: zenVeoSeedanceCatalogEntries()}, nil
 }
 
 // SetSeedanceCatalog saves the catalog and applies it to this process at once.
@@ -280,7 +284,7 @@ func (s *SettingService) SetSeedanceCatalog(ctx context.Context, entries []Seeda
 		return emptySeedanceCatalogState(), err
 	}
 	applySeedanceCatalog(entries)
-	return SeedanceCatalogState{Customized: true, Entries: entries}, nil
+	return SeedanceCatalogState{Customized: true, Entries: entries, ZenVeoEntries: zenVeoSeedanceCatalogEntries()}, nil
 }
 
 // ResetSeedanceCatalog removes the saved catalog so the built-in one applies.

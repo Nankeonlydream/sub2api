@@ -134,6 +134,9 @@ func (s *AccountTestService) SyncUpstreamModelCatalogWithOptions(ctx context.Con
 		return catalog, nil
 	}
 	mapping := reconciledUpstreamModelMapping(rawUpstreamModelMapping(account), models)
+	if isZenVeoVideoAccount(account) {
+		mapping = catalog.ModelMapping
+	}
 	if len(mapping) == 0 {
 		catalog.Skipped = "empty"
 		return catalog, nil
@@ -165,6 +168,9 @@ func (s *AccountTestService) fetchWhitelistCatalog(ctx context.Context, account 
 // lifecycle. Only explicit whitelist-only edits prohibit credential writes.
 // Neither path persists capability metadata or quality observations here.
 func (s *AccountTestService) fetchMappingCatalog(ctx context.Context, account *Account, allowOAuthRefresh bool) (*UpstreamModelCatalog, error) {
+	if isZenVeoVideoAccount(account) {
+		return s.fetchZenVeoVideoModelCatalog(ctx, account)
+	}
 	if _, _, err := s.modelCatalogMaintenanceProxy(ctx, account); err != nil {
 		return nil, err
 	}

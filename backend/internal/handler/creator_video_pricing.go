@@ -48,6 +48,10 @@ func (h *OpenAIGatewayHandler) CreatorVideoPricing(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Invalid video model")
 		return
 	}
+	if key.Group != nil && !key.Group.ModelAllowlist.Allows(model) {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Video model is not available in this group")
+		return
+	}
 	quote, err := h.gatewayService.CreatorVideoPricing(c.Request.Context(), key, subject.UserID, model)
 	if err != nil {
 		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Video pricing is unavailable")

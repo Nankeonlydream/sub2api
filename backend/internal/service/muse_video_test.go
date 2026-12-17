@@ -19,8 +19,18 @@ func museTestAccount() *Account {
 	}}
 }
 
+// Older media-studio shape: completed plus a settled billing object.
 const museSettledBody = `{"id":"sf_1","object":"video","model":"muse-video","status":"completed","progress":100,` +
 	`"result":{"duration":1,"url":"/v1/media-studio/videos/sf_1/content"},"billing":{"amount":0.02,"seconds":1,"status":"settled"}}`
+
+// Current /v1/videos shape, trimmed from a paid 1 s task on 2026-12-12.
+const museDoneBody = `{"id":"sf_1","object":"task","kind":"video","model":"muse-video","status":"done","progress":100,"error":null,` +
+	`"account":"e1f4273cc69e","upstream_session_id":"sess-1","api_prompt":"internal prompt",` +
+	`"request":{"model":"muse-video","duration":1,"effective_prompt":"internal prompt"},` +
+	`"submit_intent":{"session_id":"sess-1","account_id":"e1f4273cc69e"},` +
+	`"video_source":{"account_id":"e1f4273cc69e","path":"workspace/imagine_media/x.mp4"},` +
+	`"result":{"bytes":1136656,"duration":1,"kind":"video","url":"/v1/videos/sf_1/content"},` +
+	`"url":"/v1/videos/sf_1/content","video":{"duration":1,"url":"/v1/videos/sf_1/content"}}`
 
 func TestMuseVideoCreateUsesMuseProtocol(t *testing.T) {
 	require.True(t, museTestAccount().SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilitySeedanceVideo))
@@ -31,12 +41,12 @@ func TestMuseVideoCreateUsesMuseProtocol(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, 0.09, base, 1e-9)
 
-	upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"id":"sf_1","status":"queued","billing":{"amount":0.2,"status":"frozen"}}`)}
+	upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"id":"sf_1","task_id":"sf_1","object":"video.task","status":"queued","progress":10,"billing":{"amount":0.2,"status":"frozen"}}`)}
 	svc := &OpenAIGatewayService{httpUpstream: upstream}
 	c, w := grokMediaContentTestContext(http.MethodPost, "/v1/videos/generations", nil)
 	result, err := svc.ForwardSeedanceVideo(context.Background(), c, museTestAccount(), SeedanceVideoEndpointCreate, "", []byte(body))
 	require.NoError(t, err)
-	require.Equal(t, "https://xinai.example/v1/media-studio/videos", upstream.request.URL.String())
+	require.Equal(t, "https://xinai.example/v1/videos", upstream.request.URL.String())
 	require.Equal(t, "Bearer test-xinai-key", upstream.request.Header.Get("Authorization"))
 	sent, err := io.ReadAll(upstream.request.Body)
 	require.NoError(t, err)
@@ -68,24 +78,36 @@ func TestMuseVideoCreateUsesMuseProtocol(t *testing.T) {
 
 func TestMuseVideoStatusAndContent(t *testing.T) {
 	for body, want := range map[string]int{
+		museDoneBody:    1,
 		museSettledBody: 1,
-		`{"id":"sf_1","status":"completed","result":{"duration":1,"url":"/v1/media-studio/videos/sf_1/content"}}`: 0,
-		`{"id":"sf_1","status":"completed","billing":{"amount":0.02,"status":"settled"}}`:                       0,
-		`{"id":"sf_1","status":"processing","progress":100}`:                                                   0,
-		`{"id":"sf_1","status":"done","billing":{"amount":0.02,"seconds":1,"status":"settled"}}`:               0,
+		`{"id":"sf_1","status":"done","billing":{"amount":0.02,"seconds":1,"status":"settled"}}`:                                                         1,
+		`{"id":"sf_1","status":"done","billing":{"amount":0.02,"seconds":1,"status":"pending"},"result":{"duration":1,"url":"/v1/videos/sf_1/content"}}`: 0,
+		`{"id":"sf_1","status":"done","result":{"duration":1}}`:                                                                                          0,
+		`{"id":"sf_1","status":"done","result":{"duration":11,"url":"/v1/videos/sf_1/content"}}`:                                                         0,
+		`{"id":"sf_1","status":"done","error":{"message":"x"},"result":{"duration":1,"url":"/v1/videos/sf_1/content"}}`:                                  0,
+		`{"id":"sf_1","status":"completed","billing":{"amount":0.02,"status":"settled"}}`:                                                                0,
+		`{"id":"sf_1","status":"processing","progress":100,"result":null}`:                                                                               0,
 	} {
 		upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(body)}
 		svc := &OpenAIGatewayService{httpUpstream: upstream}
 		c, w := grokMediaContentTestContext(http.MethodGet, "/v1/videos/sf_1", nil)
 		result, err := svc.ForwardSeedanceVideo(context.Background(), c, museTestAccount(), SeedanceVideoEndpointStatus, SeedanceVideoTaskKey("sf_1"), nil)
 		require.NoError(t, err, body)
-		require.Equal(t, "/v1/media-studio/videos/sf_1", upstream.request.URL.Path)
+		require.Equal(t, "/v1/videos/sf_1", upstream.request.URL.Path)
 		require.Equal(t, want, result.VideoCount, body)
-		require.False(t, gjson.Get(w.Body.String(), "billing").Exists())
-		if gjson.Get(body, "result.url").Exists() {
-			require.Equal(t, "/v1/videos/sf_1/content", gjson.Get(w.Body.String(), "result.url").String())
+		out := w.Body.String()
+		for _, hidden := range museHiddenFields {
+			require.False(t, gjson.Get(out, hidden).Exists(), "%s must not reach clients: %s", hidden, body)
+		}
+		for _, field := range []string{"url", "result.url", "video.url"} {
+			if gjson.Get(body, field).Exists() {
+				require.Equal(t, "/v1/videos/sf_1/content", gjson.Get(out, field).String(), field)
+			}
 		}
 	}
+
+	require.Equal(t, "", museGatewayContentURL("https://direct.xinai.asia/v1/videos/sf_1/content"), "upstream hosts never reach clients")
+	require.Equal(t, "", museGatewayContentURL("/v1/videos/../admin/content"))
 
 	pending := grokMediaContentStatusResponse(`{"id":"sf_1","status":"settlement_pending"}`)
 	pending.StatusCode = http.StatusServiceUnavailable
@@ -103,7 +125,7 @@ func TestMuseVideoStatusAndContent(t *testing.T) {
 	c, w = grokMediaContentTestContext(http.MethodGet, "/v1/videos/sf_1/content", nil)
 	result, err = svc.ForwardSeedanceVideo(context.Background(), c, museTestAccount(), SeedanceVideoEndpointContent, SeedanceVideoTaskKey("sf_1"), nil)
 	require.NoError(t, err)
-	require.Equal(t, "/v1/media-studio/videos/sf_1/content", upstream.request.URL.Path)
+	require.Equal(t, "/v1/videos/sf_1/content", upstream.request.URL.Path)
 	require.Equal(t, "Bearer test-xinai-key", upstream.request.Header.Get("Authorization"))
 	require.Equal(t, "mp4-bytes", w.Body.String())
 	require.True(t, result.VideoContentDelivered)
@@ -120,8 +142,11 @@ func TestMuseVideoSettlementWorker(t *testing.T) {
 		name, body, state string
 		want              int
 	}{
+		{"done", museDoneBody, "complete", 1},
 		{"settled", museSettledBody, "complete", 1},
+		{"done without video", `{"id":"sf_1","status":"done","result":null}`, "pending", 0},
 		{"completed without billing", `{"id":"sf_1","status":"completed","result":{"duration":1}}`, "pending", 0},
+		{"error", `{"id":"sf_1","status":"error","error":{"message":"x"}}`, "failed", 0},
 		{"billing not settled", `{"id":"sf_1","status":"completed","billing":{"amount":0.02,"seconds":1,"status":"pending"}}`, "pending", 0},
 		{"unknown", `{"id":"sf_1","status":"unknown","error":{"message":"?"}}`, "pending", 0},
 		{"failed", `{"id":"sf_1","status":"failed"}`, "failed", 0},

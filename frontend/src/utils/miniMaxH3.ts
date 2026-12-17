@@ -46,6 +46,7 @@ export interface MiniMaxCatalogEntry {
 export interface MiniMaxCatalogState {
   customized: boolean
   entries: MiniMaxCatalogEntry[]
+  zenveo_entries?: MiniMaxCatalogEntry[]
 }
 
 // Built-in catalog, mirroring miniMaxH3Tiers in the backend: Zhongheng
@@ -84,9 +85,12 @@ export function builtinMiniMaxCatalogEntries(): MiniMaxCatalogEntry[] {
 
 // Switch the whole app to the saved catalog, or back to the built-in one.
 export function applyMiniMaxCatalog(state: MiniMaxCatalogState | null | undefined) {
-  activeTiers.value = state?.customized && state.entries?.length
+  const legacy = state?.customized && state.entries?.length
     ? new Map(state.entries.map(entry => [entry.model.toLowerCase(), miniMaxEntryToTier(entry)]))
     : builtinTiers
+  activeTiers.value = state?.zenveo_entries?.length
+    ? new Map([...state.zenveo_entries.map(entry => [entry.model.toLowerCase(), miniMaxEntryToTier(entry)] as const), ...legacy])
+    : legacy
 }
 
 // Model IDs and tiers in catalog order. Reactive, so views follow a new catalog.
@@ -95,7 +99,8 @@ export function miniMaxCatalogModels(): Array<[string, MiniMaxH3Tier]> {
 }
 
 export function miniMaxFallbackModels(): string[] {
-  const first = activeTiers.value.keys().next().value
+  // New routes require confirmed account mappings; never invent them on a failed listing.
+  const first = [...activeTiers.value.keys()].find(model => !model.startsWith('zenveo-'))
   return first ? [first] : []
 }
 

@@ -11,9 +11,10 @@ import (
 )
 
 // XinAI's muse-video sits in a Grok group but speaks its own JSON task API
-// under /v1/media-studio/videos (not xAI's native video API). It is sold as a
-// Seedance catalog entry so it shares the relay admission, durable settlement
-// and Creator Studio plumbing; only the wire protocol differs.
+// under /v1/videos (moved from /v1/media-studio/videos on 2026-12-12; the old
+// path now answers 404). It is sold as a Seedance catalog entry so it shares
+// the relay admission, durable settlement and Creator Studio plumbing; only
+// the wire protocol differs.
 const MuseVideoModel = "muse-video"
 
 // isMuseVideoAccount reports whether the account's whitelist sells muse-video.
@@ -33,7 +34,7 @@ var museVideoRelay = openAIVideosRelay{
 	Name: "Muse", Capability: OpenAIEndpointCapabilitySeedanceVideo,
 	Create: SeedanceVideoEndpointCreate, Status: SeedanceVideoEndpointStatus, Content: SeedanceVideoEndpointContent,
 	TaskPrefix:               "seedance-video:",
-	Path:                     "/media-studio/videos",
+	Path:                     "/videos",
 	AccountRequirementErrMsg: "muse video requires a Grok API key account with a custom base URL",
 	PrepareCreate: func(account *Account, body []byte, result *OpenAIForwardResult) ([]byte, error) {
 		info, err := ParseSeedanceVideoRequest(body)
@@ -100,16 +101,28 @@ func prepareMuseCreateBody(body []byte, info GrokMediaRequestInfo, upstreamModel
 	return json.Marshal(out)
 }
 
-// museVideoSettled is the only success signal: completed and settled, with
-// a valid billed length and amount. progress 100 or a playable file alone is not.
+// museVideoSettled is the only success signal. The /v1/videos API (paid check
+// on 2026-12-12) finishes with status "done" and a result carrying the video
+// URL and a 1-10 s duration, and has no billing object. If a billing object is
+// present (the older media-studio shape) it must also be settled with a valid
+// length and amount. progress 100 alone is never success.
 func museVideoSettled(body []byte) bool {
-	if gjson.GetBytes(body, "status").String() != "completed" || gjson.GetBytes(body, "billing.status").String() != "settled" {
+	switch gjson.GetBytes(body, "status").String() {
+	case "done", "completed":
+	default:
 		return false
 	}
-	seconds, ok := miniMaxH3IntegerField(gjson.GetBytes(body, "billing.seconds"))
-	amount := gjson.GetBytes(body, "billing.amount")
-	return ok && seconds >= 1 && seconds <= 10 && amount.Type == gjson.Number &&
-		!math.IsNaN(amount.Float()) && !math.IsInf(amount.Float(), 0) && amount.Float() >= 0
+	if e := gjson.GetBytes(body, "error"); e.Exists() && e.Type != gjson.Null {
+		return false
+	}
+	if billing := gjson.GetBytes(body, "billing"); billing.Exists() && billing.Type != gjson.Null {
+		seconds, ok := miniMaxH3IntegerField(billing.Get("seconds"))
+		amount := billing.Get("amount")
+		return billing.Get("status").String() == "settled" && ok && seconds >= 1 && seconds <= 10 &&
+			amount.Type == gjson.Number && !math.IsNaN(amount.Float()) && !math.IsInf(amount.Float(), 0) && amount.Float() >= 0
+	}
+	seconds, ok := miniMaxH3IntegerField(gjson.GetBytes(body, "result.duration"))
+	return ok && seconds >= 1 && seconds <= 10 && strings.TrimSpace(gjson.GetBytes(body, "result.url").String()) != ""
 }
 
 // museVideoState classifies a status body for the settlement worker. Anything
@@ -120,28 +133,56 @@ func museVideoState(body []byte) string {
 		return "complete"
 	}
 	switch strings.ToLower(gjson.GetBytes(body, "status").String()) {
-	case "failed", "canceled", "cancelled":
+	case "failed", "error", "canceled", "cancelled", "expired", "rejected":
 		return "failed"
 	}
 	return "pending"
 }
 
-// rewriteMuseClientBody hides the upstream purchase cost and points the result
-// URL at this gateway's authenticated content route.
+// Upstream internals the /v1/videos status body exposes: purchase cost, the
+// XinAI pool account and session, its file path and its rewritten prompt.
+var museHiddenFields = []string{
+	"billing", "account", "submit_intent", "upstream_session_id", "video_source",
+	"api_prompt", "request.effective_prompt",
+}
+
+// rewriteMuseClientBody hides upstream internals and points result URLs at
+// this gateway's authenticated content route.
 func rewriteMuseClientBody(body []byte) []byte {
 	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
 		return body
 	}
 	out := body
-	if next, err := sjson.DeleteBytes(out, "billing"); err == nil {
-		out = next
+	for _, field := range museHiddenFields {
+		if next, err := sjson.DeleteBytes(out, field); err == nil {
+			out = next
+		}
 	}
-	raw := gjson.GetBytes(out, "result.url").String()
-	if id, ok := strings.CutSuffix(strings.TrimPrefix(raw, "/v1/media-studio/videos/"), "/content"); ok &&
-		strings.HasPrefix(raw, "/v1/media-studio/videos/") && validateUpstreamPathSegment("video ID", id) == nil {
-		if next, err := sjson.SetBytes(out, "result.url", "/v1/videos/"+id+"/content"); err == nil {
+	for _, field := range []string{"url", "result.url", "video.url"} {
+		raw := gjson.GetBytes(out, field).String()
+		if raw == "" {
+			continue
+		}
+		next, err := sjson.SetBytes(out, field, museGatewayContentURL(raw))
+		if err == nil {
 			out = next
 		}
 	}
 	return out
+}
+
+// museGatewayContentURL maps an upstream content path (current /v1/videos or
+// old /v1/media-studio/videos) to this gateway's route. Anything else, such as
+// an absolute URL on XinAI's host, is dropped so clients never see it.
+func museGatewayContentURL(raw string) string {
+	for _, prefix := range []string{"/v1/videos/", "/v1/media-studio/videos/"} {
+		rest, found := strings.CutPrefix(raw, prefix)
+		if !found {
+			continue
+		}
+		if id, ok := strings.CutSuffix(rest, "/content"); ok && id != "" && validateUpstreamPathSegment("video ID", id) == nil {
+			return "/v1/videos/" + id + "/content"
+		}
+	}
+	return ""
 }

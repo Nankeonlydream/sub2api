@@ -235,6 +235,8 @@ tools/local-worker/
 
 !docs/key-risk-patrol.md
 !docs/seedance-development.md
+!docs/seedance-zenveo.md
+!docs/seedance-zenveo-prices-2026-12-17.md
 
 # Reproducible Free Fast customer-cost evidence runners.
 !/.github/scripts/
@@ -261,3 +263,5 @@ backend/internal/service/data/
 !docs/BINANCE_UID_PAYMENT.md
 
 !docs/gemini-upstream-protocols.md
+.DS_Store
+node_modules/

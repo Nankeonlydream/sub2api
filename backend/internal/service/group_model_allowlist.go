@@ -105,6 +105,26 @@ func (g *Group) ModelAllowlistEnabled() bool {
 	return g != nil && g.ModelAllowlist.Enabled
 }
 
+// GrokVideoDisabled lets Studio respect an explicit group restriction without
+// exposing the administrator's full model allowlist to clients. Muse is a
+// separate relay, even when it is sold on the same platform.
+func (g *Group) GrokVideoDisabled() bool {
+	if g == nil || g.Platform != PlatformGrok || !g.ModelAllowlistEnabled() {
+		return false
+	}
+	for _, model := range []string{VideoPriceFamilyGrokImagineVideo, VideoPriceFamilyGrokImagineVideo15, "grok-imagine-video-1.5-preview", "grok-video-1.5"} {
+		if g.ModelAllowlist.Allows(model) {
+			return false
+		}
+	}
+	for model := range g.VideoModelPrices[SeedanceVideoPriceFamily] {
+		if strings.Contains(strings.ToLower(model), "grok") && g.ModelAllowlist.Allows(model) {
+			return false
+		}
+	}
+	return true
+}
+
 // Allows 判断客户端请求的模型是否命中白名单。
 // 准入只看客户端书写的模型名，与账号映射、渠道映射、合成路由改写无关；
 // 候选形式覆盖代码中已有的模型名等价规则（Gemini models/ 前缀、

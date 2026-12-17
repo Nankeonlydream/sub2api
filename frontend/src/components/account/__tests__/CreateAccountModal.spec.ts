@@ -289,6 +289,31 @@ describe('CreateAccountModal media entry', () => {
     createAccountMock.mockReset().mockResolvedValue({ id: 42, platform: 'openai', type: 'apikey' })
     probeUpstreamBillingMock.mockReset().mockResolvedValue({})
   })
+  it.each([
+    { preset: true, platform: 'deepseek', group: 'Seedance', id: 7, name: 'ZenVeo · Seedance', url: 'https://zenveo.vip/v1', model: 'zenveo-ttseadanco2.5-720', upstream: 'TTseadanco2.5-720' },
+    { preset: 'minimax', platform: 'minimax', group: 'MiniMax', id: 6, name: 'ZenVeo · MiniMax H3', url: 'https://www.v6k.top', model: 'zenveo-h3-2k', upstream: 'H3-2K' },
+  ] as const)('prefills a ZenVeo $group draft without creating an account until sync and submit', async ({ preset, platform, group, id, name, url, model, upstream }) => {
+    const wrapper = mountModal([{ id, name: group, platform, status: 'active' }])
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true, zenVeoPreset: preset })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="zenveo-setup-hint"]').exists()).toBe(true)
+    const key = wrapper.get('form#create-account-form input[type="password"]')
+    expect((key.element as HTMLInputElement).value).toBe('')
+    await key.setValue('synthetic-key')
+    const selector = wrapper.getComponent(ModelWhitelistSelectorStub)
+    expect(selector.props('syncCredentials')).toMatchObject({ platform, type: 'apikey', base_url: url })
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    expect(createAccountMock).not.toHaveBeenCalled()
+    selector.vm.$emit('upstream-synced')
+    selector.vm.$emit('update:modelValue', [])
+    selector.vm.$emit('update:modelMappings', [{ from: model, to: upstream }])
+    await flushPromises()
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0]?.[0]).toMatchObject({ name, platform, group_ids: [id],
+      credentials: { base_url: url, account_mode: 'payg', model_mapping: { [model]: upstream } } })
+  })
   it.each(['image', 'video'] as const)('creates a %s API Key with media classification and retains its protocol platform', async mediaKind => {
     const wrapper = mountModal()
     await wrapper.setProps({ mediaKind })
