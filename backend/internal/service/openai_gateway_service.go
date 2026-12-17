@@ -344,9 +344,11 @@ type OpenAIForwardResult struct {
 	// successfully. Creator tasks wait for this before claiming billing.
 	VideoContentDelivered bool
 	// MiniMaxH3BaseCost is a server-only create-time tariff snapshot in USD.
-	MiniMaxH3BaseCost *float64
-	WanBilledSeconds  float64
-	WanBaseCost       *float64
+	MiniMaxH3BaseCost       *float64
+	VideoTaskTerminalStatus string
+	VideoTaskReceiptBody    []byte `json:"-"`
+	WanBilledSeconds        float64
+	WanBaseCost             *float64
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
 	// 上游不返回 usage 字段，>0 时走按次计费（分组单价 × 次数 × 倍率）。
 	WebSearchCalls int
@@ -619,6 +621,7 @@ type OpenAIGatewayService struct {
 	openaiWSSessionPreemptions     openAIWSSessionPreemptRegistry
 	openaiAccountStats             *openAIAccountRuntimeStats
 	openaiModelTransient           *openAIAccountModelTransientState
+	mediaCapabilities              openAIMediaCapabilityCache
 	openaiProxyStreamCircuit       *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt atomic.Int64
 
