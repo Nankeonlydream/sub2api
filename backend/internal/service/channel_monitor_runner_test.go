@@ -27,7 +27,7 @@ func (s *stubMonitorSvc) ListEnabledMonitors(_ context.Context) ([]*ChannelMonit
 	return s.enabled, nil
 }
 
-func (s *stubMonitorSvc) RunCheck(ctx context.Context, id int64) ([]*CheckResult, error) {
+func (s *stubMonitorSvc) RunScheduledCheck(ctx context.Context, id int64) ([]*CheckResult, error) {
 	s.runCount.Add(1)
 	if s.runCalled != nil {
 		select {

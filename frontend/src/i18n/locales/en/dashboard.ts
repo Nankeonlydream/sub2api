@@ -680,7 +680,7 @@ export default {
     firstToken: 'First token',
     groupMultiplier: 'Group multiplier',
     sectionModelCount: '{n} models',
-    history60pts: 'LAST {n} SLOTS',
+    history60pts: 'LAST {n} SAMPLES',
     nextUpdateIn: 'NEXT UPDATE IN {n}s',
     past: 'PAST',
     now: 'NOW',

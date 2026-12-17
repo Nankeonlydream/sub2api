@@ -89,6 +89,8 @@ type ChannelMonitorService struct {
 	// 之后构造，构造参数注入会破坏既有依赖顺序）。nil 时 fail-closed：
 	// 配额模式的检测产出「未配置」错误快照，Create/Update 关联账号直接报错。
 	quotaFetcher *ChannelMonitorQuotaFetcher
+	// probeStates 混合监控的调度内存状态（上次主模型结果 / 附加模型探测时间）。
+	probeStates monitorProbeStates
 }
 
 const maxChannelMonitorNameRunes = 100
@@ -649,6 +651,7 @@ func (s *ChannelMonitorService) RunCheck(ctx context.Context, id int64) ([]*Chec
 		results = s.runChecksConcurrent(ctx, m)
 	}
 	s.persistCheckResults(ctx, m, results)
+	s.noteCheckResults(m, results)
 	return results, nil
 }
 
@@ -715,7 +718,11 @@ func (s *ChannelMonitorService) persistCheckResults(ctx context.Context, m *Chan
 // runChecksConcurrent 对 primary + extra 模型并发执行检测。
 // errgroup 仅用于等待，不传播错误（每个 model 失败都已打包进 CheckResult）。
 func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *ChannelMonitor) []*CheckResult {
-	models := append([]string{m.PrimaryModel}, m.ExtraModels...)
+	return s.runChecksForModels(ctx, m, append([]string{m.PrimaryModel}, m.ExtraModels...))
+}
+
+// runChecksForModels 对指定模型并发探测，结果顺序与 models 一致。
+func (s *ChannelMonitorService) runChecksForModels(ctx context.Context, m *ChannelMonitor, models []string) []*CheckResult {
 	results := make([]*CheckResult, len(models))
 
 	// ping 共享一次，所有模型记录同一个 ping 延迟。

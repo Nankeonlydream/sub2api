@@ -685,7 +685,7 @@ export default {
     firstToken: '首 Token',
     groupMultiplier: '分组倍率',
     sectionModelCount: '{n} 个模型',
-    history60pts: '近 {n} 个时间段',
+    history60pts: '近 {n} 次有采样',
     nextUpdateIn: '{n}s 后刷新',
     past: 'PAST',
     now: 'NOW',
