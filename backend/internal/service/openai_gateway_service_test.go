@@ -631,6 +631,35 @@ func TestOpenAIGatewayService_BindHTTPResponseAccount_DetachesCanceledRequestCon
 	require.Contains(t, cache.sessionBindings, openAIWSResponseAccountCacheKey("resp_http_canceled_001"))
 }
 
+// 首事件异步绑定不得逃出请求生命周期：流式函数返回时绑定必须已写入，
+// 否则测试/调用方会在后台 goroutine 仍写 map 时读取，且 gin 会复用 *gin.Context。
+func TestOpenAIGatewayService_StreamFirstEventBindCompletesBeforeHandlerReturns(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := newStreamLineageTestContext("sess-early-bind")
+	groupID := int64(4201)
+	c.Set("api_key", &APIKey{ID: 501, GroupID: &groupID})
+	SetOpenAIHTTPResponseOwner(c, 601, 501)
+
+	cache := &stubGatewayCache{}
+	svc := newStreamLineageHTTPService(nil)
+	svc.cache = cache
+	account := newStreamLineageHTTPAccount()
+
+	_, err := svc.handleStreamingResponseWithReasoning(
+		context.Background(),
+		newStreamLineageSSEResponse(streamLineageCreatedEvent, streamLineageDeltaEvent, streamLineageDoneEvent),
+		c, account, time.Now(), "gpt-5.1", "gpt-5.1", "",
+	)
+	require.NoError(t, err)
+
+	cacheKey := openAIWSResponseAccountCacheKey("resp_stream_lineage")
+	require.Contains(t, cache.sessionBindings, cacheKey)
+	require.Equal(t, account.ID, cache.sessionBindings[cacheKey])
+	owned, err := svc.ValidateOpenAIHTTPResponseOwner(context.Background(), groupID, "resp_stream_lineage", 601, 501)
+	require.NoError(t, err)
+	require.True(t, owned)
+}
+
 func TestOpenAIGatewayService_GenerateExplicitSessionHash_SkipsContentFallback(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := &OpenAIGatewayService{}

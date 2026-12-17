@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -60,6 +61,11 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 }
 
 func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel, reasoningEffort string) (*openaiStreamingResult, error) {
+	// First-event response bindings run concurrently with stream forwarding.
+	// Wait for them before returning so no goroutine outlives the request or
+	// touches request-scoped state (the pooled *gin.Context) after return.
+	var responseBindWG sync.WaitGroup
+	defer responseBindWG.Wait()
 	upstreamTerminal := beginOpsUpstreamSSETerminal(c)
 	ctx = bindOpenAI429ResponseObservation(ctx, resp, c)
 	observer := upstreamResponseModelObserverFromContext(c)
@@ -702,7 +708,18 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				// 调度器跳过硬锁定分支，换账号导致上游缓存冷启动（缓存率 0%）。
 				// 在首次提取到 responseID 时立即异步写入绑定，消除竞态窗口。
 				if responseID != "" {
-					go s.bindHTTPResponseAccount(context.WithoutCancel(ctx), c, account, responseID)
+					// Capture request-scoped values before leaving the request goroutine:
+					// gin recycles *gin.Context (pool.Put + reset) once the handler returns.
+					bindCtx := context.WithoutCancel(ctx)
+					bindGroupID := getOpenAIGroupIDFromContext(c)
+					bindOwner, bindHasOwner := openAIHTTPResponseOwnerFromContext(c)
+					bindAccount := account
+					bindResponseID := responseID
+					responseBindWG.Add(1)
+					go func() {
+						defer responseBindWG.Done()
+						s.bindHTTPResponseAccountResolved(bindCtx, bindGroupID, bindHasOwner, bindOwner, bindAccount, bindResponseID)
+					}()
 				}
 			}
 			forceFlushFailedEvent := false
@@ -2008,7 +2025,31 @@ func (s *OpenAIGatewayService) BindOpenAIHTTPResponseOwner(
 	)
 }
 
+func openAIHTTPResponseOwnerFromContext(c *gin.Context) (openAIHTTPResponseOwner, bool) {
+	if c == nil {
+		return openAIHTTPResponseOwner{}, false
+	}
+	rawOwner, ok := c.Get(openAIHTTPResponseOwnerContextKey)
+	if !ok {
+		return openAIHTTPResponseOwner{}, false
+	}
+	owner, ok := rawOwner.(openAIHTTPResponseOwner)
+	if !ok || owner.userID <= 0 || owner.apiKeyID <= 0 {
+		return openAIHTTPResponseOwner{}, false
+	}
+	return owner, true
+}
+
 func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *gin.Context, account *Account, responseID string) {
+	groupID := getOpenAIGroupIDFromContext(c)
+	owner, hasOwner := openAIHTTPResponseOwnerFromContext(c)
+	s.bindHTTPResponseAccountResolved(ctx, groupID, hasOwner, owner, account, responseID)
+}
+
+// bindHTTPResponseAccountResolved performs the durable affinity writes using
+// values already captured from the request context, so it is safe to call from
+// a background goroutine after the gin request handler has returned.
+func (s *OpenAIGatewayService) bindHTTPResponseAccountResolved(ctx context.Context, groupID int64, hasOwner bool, owner openAIHTTPResponseOwner, account *Account, responseID string) {
 	if s == nil || account == nil || account.ID <= 0 {
 		return
 	}
@@ -2031,22 +2072,19 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 	bindCtx, cancel := context.WithTimeout(bindBaseCtx, openAIWSStateStoreRedisTimeout)
 	defer cancel()
 
-	groupID := getOpenAIGroupIDFromContext(c)
 	ttl := s.openAIWSResponseStickyTTL()
 	logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, store.BindResponseAccount(bindCtx, groupID, responseID, account.ID, ttl))
-	if rawOwner, ok := c.Get(openAIHTTPResponseOwnerContextKey); ok {
-		if owner, ok := rawOwner.(openAIHTTPResponseOwner); ok && owner.userID > 0 && owner.apiKeyID > 0 {
-			if err := s.BindOpenAIHTTPResponseOwner(bindCtx, groupID, responseID, owner.userID, owner.apiKeyID); err != nil {
-				logger.L().Warn(
-					"openai.http_bind_response_owner_failed",
-					zap.Int64("group_id", groupID),
-					zap.Int64("account_id", account.ID),
-					zap.Int64("user_id", owner.userID),
-					zap.Int64("api_key_id", owner.apiKeyID),
-					zap.String("response_id", truncateOpenAIWSLogValue(responseID, openAIWSIDValueMaxLen)),
-					zap.Error(err),
-				)
-			}
+	if hasOwner && owner.userID > 0 && owner.apiKeyID > 0 {
+		if err := s.BindOpenAIHTTPResponseOwner(bindCtx, groupID, responseID, owner.userID, owner.apiKeyID); err != nil {
+			logger.L().Warn(
+				"openai.http_bind_response_owner_failed",
+				zap.Int64("group_id", groupID),
+				zap.Int64("account_id", account.ID),
+				zap.Int64("user_id", owner.userID),
+				zap.Int64("api_key_id", owner.apiKeyID),
+				zap.String("response_id", truncateOpenAIWSLogValue(responseID, openAIWSIDValueMaxLen)),
+				zap.Error(err),
+			)
 		}
 	}
 }
