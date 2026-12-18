@@ -465,7 +465,7 @@ func handleAnthropicRequestTooLarge(c *gin.Context, resp *http.Response) (*Forwa
 	MarkOpsRequestScopedError(c, "request_too_large")
 	MarkResponseCommitted(c)
 	payload := `{"type":"error","error":{"type":"request_too_large","message":` + strconv.Quote(anthropicRequestTooLargeMessage) + `}}`
-	if !c.Writer.Written() {
+	if !c.Writer.Written() || ClaudeJSONCommitted(c) {
 		c.Data(http.StatusRequestEntityTooLarge, "application/json", []byte(payload))
 		return nil, errAnthropicRequestTooLarge
 	}

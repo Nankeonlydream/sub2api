@@ -720,6 +720,9 @@ gateway:
   # 仅按需开启。允许 Anthropic 原样透传的流式响应插入 SSE 注释，
   # 心跳后 HTTP 200 已提交，后续上游错误改用流内 error。严格逐字节透传请保持 false。
   claude_passthrough_keepalive: false
+  # 普通 Claude 非流式 /v1/messages 等待 60 秒后，每 15 秒刷新 JSON 前导空白。
+  # 首次刷新后 HTTP 状态固定为 200，错误通过 JSON error 返回。严格状态码客户端请保持关闭。
+  claude_json_keepalive: false
   # Image stream data interval timeout (seconds), 0=disable; independent from ordinary text streams
   # 图片流数据间隔超时（秒），0=禁用；独立于普通文本流式
   image_stream_data_interval_timeout: 900

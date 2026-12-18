@@ -1433,6 +1433,7 @@ type GatewayConfig struct {
 	ExcelBPSStateRedisEnabled         bool `mapstructure:"excel_bps_state_redis_enabled"`
 	ExcelBPSStreamDataIntervalTimeout int  `mapstructure:"excel_bps_stream_data_interval_timeout"`
 	// Opt in to SSE comments on otherwise byte-preserving Anthropic routes.
+	ClaudeJSONKeepalive                 bool `mapstructure:"claude_json_keepalive"`
 	ClaudePassthroughKeepalive          bool `mapstructure:"claude_passthrough_keepalive"`
 	ClaudeLongStreamDataIntervalTimeout int  `mapstructure:"claude_long_stream_data_interval_timeout"`
 	// StreamKeepaliveInterval: 流式 keepalive 间隔（秒），0表示禁用
@@ -3066,6 +3067,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.api_key_slot_ttl_seconds", 0)      // 普通 API Key 槽位独立 TTL；0=继承 concurrency_slot_ttl_minutes
 	viper.SetDefault("gateway.stream_data_interval_timeout", 180)
 	viper.SetDefault("gateway.claude_passthrough_keepalive", false)
+	viper.SetDefault("gateway.claude_json_keepalive", false)
 	viper.SetDefault("gateway.claude_long_stream_data_interval_timeout", 300)
 	viper.SetDefault("gateway.excel_bps_stream_data_interval_timeout", 120)
 	viper.SetDefault("gateway.excel_bps_state_redis_enabled", false)
