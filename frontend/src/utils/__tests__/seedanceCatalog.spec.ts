@@ -22,6 +22,17 @@ const custom = {
 describe('Seedance catalog', () => {
   afterEach(() => applySeedanceCatalog(null))
 
+  it('keeps the ZenVeo catalog separate from edited and built-in tiers', () => {
+    const entry = { ...custom.entries[0], model: 'zenveo-私seadanco2.5-4k', resolution: '4k' as const, max_reference_images: 30 }
+    applySeedanceCatalog({ ...custom, zenveo_entries: [entry] })
+    expect(seedanceVideoTier(entry.model)).toMatchObject({ label: 'ZenVeo', resolution: '4k', maxReferenceImages: 30 })
+    expect(isSeedanceVideoModel('second')).toBe(true)
+    expect(builtinSeedanceCatalogEntries().some(row => row.model === entry.model)).toBe(false)
+    applySeedanceCatalog({ customized: false, entries: [], zenveo_entries: [entry] })
+    expect(isSeedanceVideoModel('00sd2.0')).toBe(true)
+    expect(isSeedanceVideoModel(entry.model)).toBe(true)
+  })
+
   it('uses the built-in catalog until a saved one is applied', () => {
     expect(seedanceCatalogModels().map(([model]) => model)).toEqual(Object.keys(SEEDANCE_VIDEO_TIERS))
     expect(isSeedanceVideoModel('00sd2.0')).toBe(true)

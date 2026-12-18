@@ -1700,7 +1700,7 @@ func availableModelsFromAccounts(accounts []Account, groupID *int64, platform st
 			mapping = nil
 		}
 		for model := range mapping {
-			if acc.hasOAuthInitialModelSelection() && !acc.IsModelSupported(model) {
+			if (acc.hasOAuthInitialModelSelection() || isZenVeoVideoAccount(&acc) || isZenVeoVideoModelID(model)) && !acc.IsModelSupported(model) {
 				continue
 			}
 			// Accounts pulled in through mixed scheduling only contribute the

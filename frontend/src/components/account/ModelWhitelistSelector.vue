@@ -154,7 +154,7 @@ import type { SyncUpstreamPreviewParams } from '@/api/admin/accounts'
 import { useClipboard } from '@/composables/useClipboard'
 import ModelIcon from '@/components/common/ModelIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { allModels, getModelsByPlatform, reconcileUpstreamModelMapping } from '@/composables/useModelWhitelist'
+import { allModels, getModelsByPlatform, reconcileUpstreamModelMapping, splitModelMappingObject } from '@/composables/useModelWhitelist'
 import { supportsUpstreamModelSync } from '@/constants/platformCatalog'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
@@ -338,6 +338,10 @@ const syncUpstreamModels = async () => {
     }
     if (!isCurrentSync() || draftSnapshot !== JSON.stringify([props.modelValue, props.modelMappings])) return
 
+    if (result.skipped === 'empty') {
+      appStore.showInfo(t('admin.accounts.syncUpstreamModelsEmpty'))
+      return
+    }
     if (result.discovery_source === 'configured_fallback') {
       appStore.showWarning(t('admin.accounts.grokModelDiagnostics.configuredFallback'))
       return
@@ -357,7 +361,9 @@ const syncUpstreamModels = async () => {
       emit('upstream-synced')
     }
 
-    const next = reconcileUpstreamModelMapping(upstreamModels, props.modelMappings ?? [])
+    const next = result.model_mapping
+      ? splitModelMappingObject(result.model_mapping)
+      : reconcileUpstreamModelMapping(upstreamModels, props.modelMappings ?? [])
     const previous = new Map(props.modelValue.map(model => [model, model]))
     for (const { from, to } of props.modelMappings ?? []) previous.set(from, to)
     const updated = new Map(next.allowedModels.map(model => [model, model]))

@@ -1,7 +1,7 @@
 import { shallowRef } from 'vue'
 
 export interface SeedanceVideoTier {
-  resolution: '480p' | '720p' | '1080p'
+  resolution: '480p' | '720p' | '768p' | '1080p' | '2k' | '4k'
   minSeconds: number
   maxSeconds: number
   // Set when only specific lengths are sold (e.g. 10 or 30 seconds).
@@ -100,6 +100,7 @@ export interface SeedanceCatalogEntry {
 export interface SeedanceCatalogState {
   customized: boolean
   entries: SeedanceCatalogEntry[]
+  zenveo_entries?: SeedanceCatalogEntry[]
 }
 
 export function seedanceEntryToTier(entry: SeedanceCatalogEntry): SeedanceVideoTier {
@@ -113,7 +114,7 @@ export function seedanceEntryToTier(entry: SeedanceCatalogEntry): SeedanceVideoT
     aspectRatios: entry.aspect_ratios?.length ? [...entry.aspect_ratios] : ZHONGHENG_RATIOS,
     supportsUploadedReferences: refs > 0,
     maxReferenceImages: refs,
-    label: '纵横',
+    label: entry.model.toLowerCase().startsWith('zenveo-') ? 'ZenVeo' : '纵横',
     name: entry.name || entry.model,
     note: entry.note,
   }
@@ -139,11 +140,14 @@ export function builtinSeedanceCatalogEntries(): SeedanceCatalogEntry[] {
   return [...builtinTiers].map(([model, tier]) => seedanceTierToEntry(model, tier))
 }
 
-// Switch the whole app to the saved catalog, or back to the built-in one.
+// The managed provider catalog is independent of the editable legacy catalog.
 export function applySeedanceCatalog(state: SeedanceCatalogState | null | undefined) {
-  activeTiers.value = state?.customized && state.entries?.length
+  const legacy = state?.customized && state.entries?.length
     ? new Map(state.entries.map(entry => [entry.model.toLowerCase(), seedanceEntryToTier(entry)]))
     : builtinTiers
+  activeTiers.value = state?.zenveo_entries?.length
+    ? new Map([...legacy, ...state.zenveo_entries.map(entry => [entry.model.toLowerCase(), seedanceEntryToTier(entry)] as const)])
+    : legacy
 }
 
 // Model IDs and tiers in catalog order. Reactive, so views follow a new catalog.
@@ -171,7 +175,7 @@ export function seedanceTierHint(tier: SeedanceVideoTier): string {
 
 export const SEEDANCE_VIDEO_PRICE_FAMILY = 'seedance'
 
-const RESOLUTION_RANK: Record<SeedanceVideoTier['resolution'], number> = { '480p': 0, '720p': 1, '1080p': 2 }
+const RESOLUTION_RANK: Record<SeedanceVideoTier['resolution'], number> = { '480p': 0, '720p': 1, '768p': 2, '1080p': 3, '2k': 4, '4k': 5 }
 
 // Display order for catalog models: by resolution, per-request before
 // per-second, cheapest first; unpriced models last in their group, then

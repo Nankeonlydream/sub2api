@@ -102,7 +102,12 @@ func miniMaxH3IntegerField(value gjson.Result) (int, bool) {
 // minimum. Shared by the MiniMax-H3 and Seedance relays.
 func namedVideoTierSeconds(body []byte, model string, minSeconds, maxSeconds int) (int, error) {
 	duration := 0
-	for _, field := range []string{"seconds", "duration"} {
+	fields := []string{"seconds", "duration"}
+	zenVeo := isZenVeoVideoModelID(model)
+	if zenVeo {
+		fields = append(fields, "duration_seconds", "durationSeconds", "video_duration")
+	}
+	for _, field := range fields {
 		value := gjson.GetBytes(body, field)
 		if !value.Exists() || value.Type == gjson.Null {
 			continue
@@ -110,6 +115,9 @@ func namedVideoTierSeconds(body []byte, model string, minSeconds, maxSeconds int
 		n, ok := miniMaxH3IntegerField(value)
 		if !ok {
 			return 0, fmt.Errorf("%s must be an integer", field)
+		}
+		if zenVeo && n <= 0 {
+			return 0, fmt.Errorf("%s must be positive", field)
 		}
 		if duration != 0 && duration != n {
 			return 0, fmt.Errorf("seconds and duration must match")
@@ -229,13 +237,18 @@ type openAIVideosRelay struct {
 	// gateway reads the video URL from the task status and downloads it
 	// without the key. DeepKey needs neither.
 	UploadDataImages, ContentFromStatus bool
+	// Providers with a different upload envelope can supply their own uploader
+	// and use the authenticated content endpoint directly (including Range).
+	UploadImages  func(*OpenAIGatewayService, context.Context, *Account, string, string, []byte) ([]byte, error)
+	DirectContent bool
 	// Path under /v1 (default /videos). Completed reports a billable finished
 	// task (default miniMaxH3StatusCompleted); State classifies status bodies
 	// for the settlement worker; RewriteClient edits JSON sent to clients.
-	Path          string
-	Completed     func([]byte) bool
-	State         func([]byte) string
-	RewriteClient func([]byte) []byte
+	Path            string
+	Completed       func([]byte) bool
+	State           func([]byte) string
+	RewriteClient   func([]byte) []byte
+	RequireStatusID bool
 }
 
 func (r openAIVideosRelay) completed(body []byte) bool {
@@ -306,7 +319,7 @@ func validMiniMaxH3OutputURL(raw string) bool {
 // billed resolution and seconds. Zhongheng takes duration/resolution/ratio and
 // calls 1440p "2k".
 func prepareMiniMaxH3CreateBody(body []byte, info GrokMediaRequestInfo, upstreamModel string) ([]byte, error) {
-	if !IsMiniMaxH3Model(upstreamModel) {
+	if isZenVeoVideoModelID(info.Model) || !IsMiniMaxH3Model(upstreamModel) {
 		return nil, fmt.Errorf("this video relay only supports MiniMax-H3 models")
 	}
 	if !strings.EqualFold(strings.TrimSpace(upstreamModel), info.Model) {
@@ -451,6 +464,9 @@ func (s *OpenAIGatewayService) forwardOpenAIVideosRelay(ctx context.Context, c *
 	}
 	method := http.MethodGet
 	result := &OpenAIForwardResult{ResponseID: taskID}
+	if endpoint == relay.Content && relay.DirectContent {
+		return s.downloadRelayVideo(ctx, c, relay, account, target, token, result)
+	}
 	if endpoint == relay.Create {
 		if body, err = relay.PrepareCreate(account, body, result); err != nil {
 			return nil, err
@@ -462,6 +478,11 @@ func (s *OpenAIGatewayService) forwardOpenAIVideosRelay(ctx context.Context, c *
 		}
 		if relay.UploadDataImages {
 			if body, err = s.uploadRelayDataImages(ctx, relay, account, base, token, body); err != nil {
+				return nil, err
+			}
+		}
+		if relay.UploadImages != nil {
+			if body, err = relay.UploadImages(s, ctx, account, base, token, body); err != nil {
 				return nil, err
 			}
 		}
@@ -534,7 +555,10 @@ func (s *OpenAIGatewayService) forwardOpenAIVideosRelay(ctx context.Context, c *
 	switch endpoint {
 	case relay.Create:
 		id := gjson.GetBytes(responseBody, "id").String()
-		if id == "" {
+		if relay.RequireStatusID && gjson.GetBytes(responseBody, "id").Type != gjson.String {
+			return nil, fmt.Errorf("invalid %s create task ID", relay.Name)
+		}
+		if id == "" && !relay.RequireStatusID {
 			id = gjson.GetBytes(responseBody, "task_id").String()
 		}
 		if _, err := relay.buildURL(base, relay.Status, id); err != nil {
@@ -554,6 +578,9 @@ func (s *OpenAIGatewayService) forwardOpenAIVideosRelay(ctx context.Context, c *
 			}
 		}
 	case relay.Status:
+		if id := gjson.GetBytes(responseBody, "id"); relay.RequireStatusID && (id.Type != gjson.String || id.String() != strings.TrimPrefix(taskID, relay.TaskPrefix)) {
+			return nil, fmt.Errorf("invalid %s status task ID", relay.Name)
+		}
 		if relay.completed(responseBody) {
 			result.VideoCount = 1
 		}

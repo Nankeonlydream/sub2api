@@ -105,6 +105,20 @@ function findModelRow(wrapper: ReturnType<typeof mountSelector>, modelId: string
 }
 
 describe('ModelWhitelistSelector', () => {
+  it('retains ZenVeo public aliases and case-sensitive upstream IDs during preview', async () => {
+    syncUpstreamModelsPreview.mockResolvedValue({
+      models: ['TTseadanco2.5-720'], discovery_source: 'upstream',
+      model_mapping: { 'zenveo-ttseadanco2.5-720': 'TTseadanco2.5-720' }
+    })
+    const wrapper = mountSelector({ platform: 'deepseek', syncCredentials: {
+      platform: 'deepseek', type: 'apikey', base_url: 'https://zenveo.vip/v1', api_key: 'test'
+    } })
+    await syncButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([[]])
+    expect(wrapper.emitted('update:modelMappings')?.at(-1)).toEqual([[{ from: 'zenveo-ttseadanco2.5-720', to: 'TTseadanco2.5-720' }]])
+  })
+
   it.each(['new_api', 'sub2api'] as const)('fetches %s gateway preview into an editable whitelist and preserves live aliases', async (kind) => {
     syncUpstreamModelsPreview.mockResolvedValue({ models: ['live', 'new'], discovery_source: 'upstream' })
     const credentials = { platform: 'gateway', type: 'gateway', upstream_kind: kind,
