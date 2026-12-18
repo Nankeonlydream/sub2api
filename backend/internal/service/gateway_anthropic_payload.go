@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -284,6 +285,12 @@ func (s *GatewayService) relayAnthropicPayload(ctx context.Context, resp *http.R
 	if s.rateLimitService != nil {
 		s.rateLimitService.UpdateSessionWindow(ctx, account, resp.Header)
 	}
+	compat := s.ClaudePassthroughKeepalive(stream)
+	protected := compat && isPlainClaudeStream(resp)
+	if compat && !protected && ClaudeOnlyHeartbeats(c) {
+		writeClaudePassthroughFailure(c, resp.StatusCode)
+		return result, errors.New("expected an uncompressed Anthropic event stream after heartbeat")
+	}
 	writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
 		c.Header("Content-Type", contentType)
@@ -301,12 +308,29 @@ func (s *GatewayService) relayAnthropicPayload(ctx context.Context, resp *http.R
 	for _, key := range []string{"Authorization", "Proxy-Authorization", "X-Api-Key", "X-Goog-Api-Key", "Cookie", "Set-Cookie", "Connection", "Proxy-Connection", "Keep-Alive", "Transfer-Encoding", "TE", "Trailer", "Upgrade", "Content-Length"} {
 		c.Writer.Header().Del(key)
 	}
+	if protected {
+		c.Header("X-Accel-Buffering", "no")
+		c.Header("Cache-Control", "no-cache, no-transform")
+	}
 	c.Status(resp.StatusCode)
 	c.Writer.WriteHeaderNow()
 	// Closing the body on cancellation also unblocks a pending Read. No detached
 	// goroutine reads provider content after the client has left.
-	stopClose := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
-	defer stopClose()
+	read := resp.Body.Read
+	if protected {
+		var stop func()
+		read, stop = newClaudeIdleRead(ctx, resp.Body, time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second, claudeStreamIdleTimeout(c, s.cfg), func() error {
+			err := writeClaudeHeartbeat(c)
+			if err != nil {
+				result.clientDisconnect = true
+			}
+			return err
+		})
+		defer stop()
+	} else {
+		stopClose := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
+		defer stopClose()
+	}
 	var body []byte
 	oversized := false
 	buf := make([]byte, 32*1024)
@@ -315,7 +339,7 @@ func (s *GatewayService) relayAnthropicPayload(ctx context.Context, resp *http.R
 			result.clientDisconnect = true
 			return result, err
 		}
-		n, readErr := resp.Body.Read(buf)
+		n, readErr := read(buf)
 		if n > 0 {
 			if result.firstTokenMs == nil && stream {
 				elapsed := int(time.Since(start).Milliseconds())
@@ -350,6 +374,12 @@ func (s *GatewayService) relayAnthropicPayload(ctx context.Context, resp *http.R
 			}
 		}
 		if readErr != nil {
+			if errors.Is(readErr, errClaudeStreamIdle) {
+				writeClaudePassthroughFailure(c, http.StatusGatewayTimeout)
+			}
+			if ctx.Err() != nil {
+				result.clientDisconnect = true
+			}
 			if stream {
 				observer.finish()
 			}

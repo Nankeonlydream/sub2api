@@ -714,6 +714,12 @@ gateway:
   # Stream keepalive interval (seconds), 0=disable
   # 流式 keepalive 间隔（秒），0=禁用
   stream_keepalive_interval: 10
+  # Claude 流式请求体达到 256 KiB 或带 context-1m 时延长上游空闲等待（秒）。
+  # 0 沿用普通超时；不覆盖全局禁用。不会延长其他接口的超时。
+  claude_long_stream_data_interval_timeout: 300
+  # 仅按需开启。允许 Anthropic 原样透传的流式响应插入 SSE 注释，
+  # 心跳后 HTTP 200 已提交，后续上游错误改用流内 error。严格逐字节透传请保持 false。
+  claude_passthrough_keepalive: false
   # Image stream data interval timeout (seconds), 0=disable; independent from ordinary text streams
   # 图片流数据间隔超时（秒），0=禁用；独立于普通文本流式
   image_stream_data_interval_timeout: 900

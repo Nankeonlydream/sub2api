@@ -284,8 +284,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	// Before selection, suppress pings only when every authorized candidate is
 	// explicitly opted in. Mixed/unknown sets retain live compatibility timing.
+	payloadPing := h.gatewayService.ClaudePassthroughKeepalive(reqStream)
 	userQueueStream := reqStream
-	if reqStream && h.concurrencyHelper.pingInterval > 0 && h.gatewayService.MessagesAdmissionWithoutPings(c.Request.Context(), apiKey.GroupID, reqModel) {
+	if reqStream && !payloadPing && h.concurrencyHelper.pingInterval > 0 && h.gatewayService.MessagesAdmissionWithoutPings(c.Request.Context(), apiKey.GroupID, reqModel) {
 		userQueueStream = false
 	}
 
@@ -1005,7 +1006,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					account.ID,
 					selection.WaitPlan.MaxConcurrency,
 					selection.WaitPlan.Timeout,
-					reqStream && !truePassthrough,
+					reqStream && (!truePassthrough || payloadPing),
 					&streamStarted,
 				)
 				if err != nil {
@@ -1059,7 +1060,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 串行模式：获取锁 + RPM 延迟 + 释放（当前行为不变）
 				baseRPM := account.GetBaseRPM()
 				release, qErr := h.userMsgQueueHelper.AcquireWithWait(
-					c, account.ID, baseRPM, reqStream && !truePassthrough, &streamStarted,
+					c, account.ID, baseRPM, reqStream && (!truePassthrough || payloadPing), &streamStarted,
 					h.cfg.Gateway.UserMessageQueue.WaitTimeout(),
 					reqLog,
 				)
@@ -1077,7 +1078,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 软性限速：仅施加 RPM 自适应延迟，不阻塞并发
 				baseRPM := account.GetBaseRPM()
 				if tErr := h.userMsgQueueHelper.ThrottleWithPing(
-					c, account.ID, baseRPM, reqStream && !truePassthrough, &streamStarted,
+					c, account.ID, baseRPM, reqStream && (!truePassthrough || payloadPing), &streamStarted,
 					h.cfg.Gateway.UserMessageQueue.WaitTimeout(),
 					reqLog,
 				); tErr != nil {
@@ -1163,7 +1164,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				requestCtx = compositePoolAttemptContext(requestCtx, account)
 			}
 			canCrossFamilyDispatch := compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey)
-			if truePassthrough && c.Writer.Written() {
+			if truePassthrough && c.Writer.Written() && !(payloadPing && service.ClaudeOnlyHeartbeats(c)) {
 				if queueRelease != nil {
 					queueRelease()
 				}

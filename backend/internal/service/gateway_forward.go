@@ -169,6 +169,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	if err := rejectGeminiAccountOnAnthropicChain(account); err != nil {
 		return nil, err
 	}
+	if parsed.Stream && c != nil {
+		c.Set(claudeLargeStreamKey, parsed.Body.Len() >= 256<<10 || strings.Contains(strings.ToLower(c.GetHeader("anthropic-beta")), "context-1m"))
+	}
 	if account.IsAnthropicPayloadPassthroughEnabled() {
 		// Authentication, group admission and moderation above still apply. Body
 		// preparation, model aliases and emulation belong only to compatibility mode.

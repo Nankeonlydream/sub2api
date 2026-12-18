@@ -75,6 +75,9 @@ func (w *claudeHeaderWaitWriter) WriteHeader(status int) {
 		w.errorStatus = status
 		return
 	}
+	if status == http.StatusOK && strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream") {
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
