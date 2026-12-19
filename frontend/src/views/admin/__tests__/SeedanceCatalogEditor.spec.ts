@@ -85,6 +85,31 @@ describe('Seedance catalog editor', () => {
     expect(miniMaxH3Tier('xminimex-h3')?.name).toBe('H3 原生 2K')
   })
 
+  it('keeps H3 site IDs on upstream rename and maps new H3 tiers separately', async () => {
+    vi.mocked(getMiniMaxCatalog).mockResolvedValueOnce({ customized: true, entries: [
+      { model: 'minimax-h3-zen-stable', upstream_model: 'Old', name: 'H3', note: '', resolution: '1440p',
+        min_seconds: 5, max_seconds: 15, per_request: false, max_reference_images: 9, max_reference_videos: 3,
+        max_reference_audios: 3, requires_reference: false },
+    ] })
+    const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+    const wrapper = mount(SeedanceCatalogEditor, {
+      props: { show: true, family: 'minimax' },
+      global: { plugins: [i18n, createPinia()], stubs: { BaseDialog: BaseDialogStub } },
+    })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[data-field="model"]').element.readOnly).toBe(true)
+    await wrapper.get('[data-field="upstream"]').setValue('H3-2K')
+    await wrapper.get('[data-action="add"]').trigger('click')
+    await wrapper.findAll('[data-field="upstream"]')[1].setValue('H3-768')
+    await wrapper.findAll('[data-field="name"]')[1].setValue('H3')
+    await wrapper.get('[data-action="save"]').trigger('click')
+    await flushPromises()
+    const saved = vi.mocked(saveMiniMaxCatalog).mock.calls.at(-1)![0]
+    expect(saved[0]).toMatchObject({ model: 'minimax-h3-zen-stable', upstream_model: 'H3-2K',
+      max_reference_videos: 3, max_reference_audios: 3 })
+    expect(saved[1]).toMatchObject({ model: 'minimax-h3-zen-h3-768', upstream_model: 'H3-768' })
+  })
+
   it('keeps ZenVeo IDs and limits on rename and generates a stable ID for additions', async () => {
     const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
     const wrapper = mount(SeedanceCatalogEditor, {

@@ -27,7 +27,11 @@ func (h *OpenAIGatewayHandler) CreatorMiniMaxCatalog(c *gin.Context) {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
-	c.JSON(http.StatusOK, service.CurrentMiniMaxCatalog())
+	catalog := service.CurrentMiniMaxCatalog()
+	for i := range catalog.Entries {
+		catalog.Entries[i].UpstreamModel = ""
+	}
+	c.JSON(http.StatusOK, catalog)
 }
 
 // CreatorVideoPricing is an authenticated, read-only price preview.

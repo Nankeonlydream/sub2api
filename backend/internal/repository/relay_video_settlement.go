@@ -12,6 +12,14 @@ import (
 
 var _ service.RelayVideoSettlementRepository = (*usageBillingRepository)(nil)
 
+func managedVideoTask(task *service.RelayVideoSettlement) bool {
+	model := strings.ToLower(task.Pending.Model)
+	if strings.HasPrefix(task.TaskID, "minimax-h3:") {
+		return strings.HasPrefix(model, "minimax-h3-zen-")
+	}
+	return strings.HasPrefix(task.TaskID, "seedance-video:") && (strings.HasPrefix(model, "zenveo-") || model == service.MuseVideoModel)
+}
+
 type zenVeoSettlementStore struct{ *usageBillingRepository }
 
 func (r *usageBillingRepository) ZenVeoSettlementStore() service.RelayVideoSettlementRepository {
@@ -19,18 +27,18 @@ func (r *usageBillingRepository) ZenVeoSettlementStore() service.RelayVideoSettl
 }
 
 func (r zenVeoSettlementStore) StoreRelayVideoSettlement(ctx context.Context, task *service.RelayVideoSettlement) error {
-	if task == nil || !strings.HasPrefix(task.TaskID, "seedance-video:") || !strings.HasPrefix(strings.ToLower(task.Pending.Model), "zenveo-") {
+	if task == nil || !managedVideoTask(task) {
 		return service.ErrUsageBillingRequestConflict
 	}
 	return r.usageBillingRepository.StoreRelayVideoSettlement(ctx, task)
 }
 
 func (r zenVeoSettlementStore) LoadRelayVideoSettlement(ctx context.Context, id string, key int64) (*service.RelayVideoSettlement, error) {
-	if !strings.HasPrefix(id, "seedance-video:") {
+	if !strings.HasPrefix(id, "seedance-video:") && !strings.HasPrefix(id, "minimax-h3:") {
 		return nil, nil
 	}
 	task, err := r.usageBillingRepository.LoadRelayVideoSettlement(ctx, id, key)
-	if task != nil && !strings.HasPrefix(strings.ToLower(task.Pending.Model), "zenveo-") {
+	if task != nil && !managedVideoTask(task) {
 		return nil, nil
 	}
 	return task, err
@@ -107,7 +115,9 @@ func (r *usageBillingRepository) dueRelayVideoSettlements(ctx context.Context, l
 	rows, err := r.db.QueryContext(ctx, `WITH due AS (
         SELECT task_id,api_key_id FROM relay_video_settlements
         WHERE state='pending' AND NOT bill_on_content AND next_poll_at<=NOW()
-          AND (NOT $2 OR (task_id LIKE 'seedance-video:%' AND lower(payload->'pending'->>'model') LIKE 'zenveo-%'))
+          AND (NOT $2 OR (task_id LIKE 'seedance-video:%' AND
+              (lower(payload->'pending'->>'model') LIKE 'zenveo-%' OR lower(payload->'pending'->>'model') = 'muse-video'))
+              OR (task_id LIKE 'minimax-h3:%' AND lower(payload->'pending'->>'model') LIKE 'minimax-h3-zen-%'))
         ORDER BY next_poll_at LIMIT $1 FOR UPDATE SKIP LOCKED
     ) UPDATE relay_video_settlements t SET next_poll_at=NOW()+INTERVAL '2 minutes',attempts=attempts+1
       FROM due WHERE t.task_id=due.task_id AND t.api_key_id=due.api_key_id RETURNING t.payload`, limit, zenOnly)

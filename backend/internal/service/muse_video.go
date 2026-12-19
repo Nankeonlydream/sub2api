@@ -76,6 +76,11 @@ func prepareMuseCreateBody(body []byte, info GrokMediaRequestInfo, upstreamModel
 	if ratio != "" {
 		out["size"] = ratio
 	}
+	for _, name := range []string{"videos", "audios", "reference_videos", "reference_audios"} {
+		if v := gjson.GetBytes(body, name); v.Exists() && v.Type != gjson.Null {
+			return nil, fmt.Errorf("muse-video does not support %s", name)
+		}
+	}
 	var images []string
 	for _, item := range gjson.GetBytes(body, "images").Array() {
 		if item.Type != gjson.String {

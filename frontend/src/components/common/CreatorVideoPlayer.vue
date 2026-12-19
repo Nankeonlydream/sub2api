@@ -12,6 +12,7 @@
       :key="src"
       ref="video"
       :src="src"
+      :aria-label="mediaLabel"
       :class="[mediaClass, { 'video-ready': state === 'ready', 'fills-frame': fillsFrame && !fullscreen }]"
       :style="mediaStyle"
       :controls="false"
@@ -163,7 +164,7 @@ import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import type { StyleValue } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 
-const props = defineProps<{ src: string; mediaClass?: string; mediaStyle?: StyleValue }>()
+const props = defineProps<{ src: string; mediaLabel?: string; mediaClass?: string; mediaStyle?: StyleValue }>()
 const emit = defineEmits<{ loadstart: [event: Event]; loadedmetadata: [event: Event]; ready: [event: Event]; error: [event: Event] }>()
 // Works standalone too: without a parent binding, defineModel keeps the value locally.
 const muted = defineModel<boolean>('muted', { default: false })

@@ -286,7 +286,7 @@ func zenCompare(p zenPublicPrice, saved *zenVeoVideoEntry, before zenPriceMark) 
 
 func (s *AccountTestService) zenReviewSource(ctx context.Context, a *Account) (map[string]bool, map[string]zenPublicPrice, error) {
 	fail := infraerrors.New(502, "ZENVEO_SOURCE", "上游清单或价表不完整，未更改配置，请稍后重试")
-	if !isZenVeoVideoAccount(a) {
+	if !isZenVeoVideoAccount(a) || a.Platform != PlatformDeepseek {
 		return nil, nil, fail
 	}
 	ids, err := s.zenVeoIDs(ctx, a)
@@ -341,7 +341,7 @@ func (s *AccountTestService) CheckZenVeo(ctx context.Context, req ZenReviewReque
 	var a *Account
 	for i := range accounts {
 		v := &accounts[i]
-		if !isZenVeoVideoAccount(v) || v.IsCredentialShadow() {
+		if !isZenVeoVideoAccount(v) || v.Platform != PlatformDeepseek || v.IsCredentialShadow() {
 			continue
 		}
 		out.Accounts = append(out.Accounts, zenAccountOption{v.ID, v.Name})

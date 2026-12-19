@@ -85,24 +85,33 @@ func TestRelaySettlementDurableLongIDAndConcurrentRecovery(t *testing.T) {
 }
 
 func TestRelaySettlementDurableZenVeoProductionWiring(t *testing.T) {
+	for _, tc := range []struct{ model, prefix string }{
+		{"zenveo-jsadanco2.0", "seedance-video:"},
+		{"minimax-h3-zen-h3-2k", "minimax-h3:"},
+		{"muse-video", "seedance-video:"},
+	} {
+		t.Run(tc.model, func(t *testing.T) { checkVideoSettlement(t, tc.model, tc.prefix) })
+	}
+}
+func checkVideoSettlement(t *testing.T, model, prefix string) {
 	ctx := context.Background()
 	repo, cmd, usage, _ := durableBillingFixture(t)
 	lanes := service.ProvideUsageBillingRepository(service.NewUsageBillingLaneCombiner(repo))
 	svc := service.ProvideOpenAIGatewayService(service.OpenAIGatewayDependencies{UsageBilling: lanes, Config: &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}})
-	require.True(t, svc.UsesRelayVideoSettlement("zenveo-dola2.0"))
+	require.True(t, svc.UsesRelayVideoSettlement(model))
 	require.False(t, svc.UsesRelayVideoSettlement("Xminimex-h3"))
 	require.False(t, svc.UsesRelayVideoSettlement("other"))
 	const base = 2.4
 	price := float64(base)
 	usage.User, usage.APIKey = nil, nil
-	usage.Model = "zenveo-jsadanco2.0"
+	usage.Model = model
 	usage.VideoCount = 1
 	usage.TotalCost, usage.ActualCost = base, base
 	cmd.BalanceCost, cmd.APIKeyQuotaCost, cmd.QuotedActualCost = base, base, &price
-	id := "seedance-video:task_zen_test"
+	id := prefix + "task_zen_test"
 	cmd.RequestID = service.StableGrokVideoBillingRequestID(id)
 	usage.RequestID = cmd.RequestID
-	task := &service.RelayVideoSettlement{SubmissionID: "seedance-video:submission_test", TaskID: id, Pending: service.GrokVideoPendingBilling{Model: usage.Model, MiniMaxH3BaseCost: &price, VideoDurationSeconds: 15, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, Event: service.UsageBillingEvent{Version: 1, Command: cmd, Usage: usage}}
+	task := &service.RelayVideoSettlement{SubmissionID: prefix + "submission_test", TaskID: id, Pending: service.GrokVideoPendingBilling{Model: usage.Model, MiniMaxH3BaseCost: &price, VideoDurationSeconds: 15, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, Event: service.UsageBillingEvent{Version: 1, Command: cmd, Usage: usage}}
 	store := repo.ZenVeoSettlementStore()
 	other := *task
 	other.Pending.Model = "unrelated"

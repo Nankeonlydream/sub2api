@@ -566,6 +566,31 @@ describe('creator gateway API', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('sends mixed ZenVeo H3 references and rejects them on image-only H3', async () => {
+    const { applyMiniMaxCatalog } = await import('@/utils/miniMaxH3')
+    const { createCreatorVideo } = await import('@/api/creator')
+    const model = 'minimax-h3-zen-h3-2k'
+    const base = { name: 'H3', note: '', min_seconds: 5, max_seconds: 15, per_request: false, requires_reference: false }
+    applyMiniMaxCatalog({ customized: true, entries: [
+      { ...base, model, resolution: '1440p', max_reference_images: 9, max_reference_videos: 3, max_reference_audios: 3 },
+      { ...base, model: 'minimax-h3-zen-h3-768', resolution: '768p', max_reference_images: 5 },
+    ] })
+    try {
+      vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ id: 'h3', status: 'queued' }))
+      const input = { model, prompt: 'waves', duration: 15, referenceImageDataUrls: ['image'],
+        referenceVideoDataUrls: ['clip'], referenceAudioDataUrls: ['sound'] }
+      await createCreatorVideo('test', input)
+      expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({
+        model, prompt: 'waves', seconds: 15, images: ['image'], videos: ['clip'], audios: ['sound'],
+      })
+      await expect(createCreatorVideo('test', { ...input, model: 'minimax-h3-zen-h3-768' })).rejects.toThrow('参考视频数量')
+      await expect(createCreatorVideo('test', { ...input, model: 'muse-video' })).rejects.toThrow('不支持参考视频')
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      applyMiniMaxCatalog(null)
+    }
+  })
+
   it('separates mixed references and rejects unsupported media before sending', async () => {
     const { applySeedanceCatalog } = await import('@/utils/seedanceVideo')
     const { createCreatorVideo } = await import('@/api/creator')

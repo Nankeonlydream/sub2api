@@ -31,9 +31,12 @@ const (
 // MiniMaxCatalogEntry is one relay H3 model ID as sold to Creator Studio users.
 // Entry order is the Creator Studio list order.
 type MiniMaxCatalogEntry struct {
-	Model string `json:"model"`
-	Name  string `json:"name"`
-	Note  string `json:"note"`
+	Model              string `json:"model"`
+	UpstreamModel      string `json:"upstream_model,omitempty"`
+	MaxReferenceVideos int    `json:"max_reference_videos,omitempty"`
+	MaxReferenceAudios int    `json:"max_reference_audios,omitempty"`
+	Name               string `json:"name"`
+	Note               string `json:"note"`
 	// Resolution is 768p, 1080p or 1440p (sent upstream as 2k).
 	Resolution     string `json:"resolution"`
 	MinSeconds     int    `json:"min_seconds"`
@@ -116,6 +119,7 @@ func emptyMiniMaxCatalogState() MiniMaxCatalogState {
 
 func (e MiniMaxCatalogEntry) tier() miniMaxH3Tier {
 	return miniMaxH3Tier{
+		ZenEntry:   e.zenEntry(),
 		Resolution: e.Resolution, MinSeconds: e.MinSeconds, MaxSeconds: e.MaxSeconds,
 		AllowedSeconds: slices.Clone(e.AllowedSeconds), PerRequest: e.PerRequest, RequiresReference: e.RequiresReference,
 	}
@@ -164,7 +168,18 @@ func NormalizeMiniMaxCatalog(in []MiniMaxCatalogEntry) ([]MiniMaxCatalogEntry, e
 		if !validAPIKeyModelID(entry.Model) {
 			return nil, miniMaxCatalogError(i, "model ID must contain 1 to 200 bytes without whitespace or control characters")
 		}
-		if IsSeedanceVideoModel(entry.Model) {
+		entry.UpstreamModel = strings.TrimSpace(entry.UpstreamModel)
+		if isZenH3(entry.Model) {
+			if !validAPIKeyModelID(entry.UpstreamModel) || strings.ContainsAny(entry.Model+entry.UpstreamModel, "*?") || entry.Model == zenH3Prefix {
+				return nil, miniMaxCatalogError(i, "ZenVeo H3 requires fixed site and upstream IDs")
+			}
+			if entry.MaxReferenceVideos < 0 || entry.MaxReferenceVideos > 10 || entry.MaxReferenceAudios < 0 || entry.MaxReferenceAudios > 10 {
+				return nil, miniMaxCatalogError(i, "reference video and audio limits must be between 0 and 10")
+			}
+		} else if entry.UpstreamModel != "" || entry.MaxReferenceVideos != 0 || entry.MaxReferenceAudios != 0 {
+			return nil, miniMaxCatalogError(i, "ZenVeo H3 site ID must start with %s", zenH3Prefix)
+		}
+		if isZenVeoVideoModelID(entry.Model) || IsSeedanceVideoModel(entry.Model) {
 			return nil, miniMaxCatalogError(i, "model ID %q belongs to the Seedance relay", entry.Model)
 		}
 		if _, dup := seen[entry.Model]; dup {
