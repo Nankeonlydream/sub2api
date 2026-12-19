@@ -1178,7 +1178,7 @@ export default {
             account: 'Upstream account',
             refresh: 'Check again',
             loading: 'Checking…',
-            summary: '{count} matching upstream IDs · {managed} in the site catalog · checked at {time}. Filters may overlap.',
+            summary: '{count} matching upstream IDs · {managed} variants in the site catalog · checked at {time}. Filters may overlap.',
             new: 'New',
             removed: 'Unavailable',
             price: 'Rate changes',

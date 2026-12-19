@@ -38,6 +38,7 @@ export async function saveZenVeoCatalog(catalog: ZenVeoCatalog): Promise<Seedanc
 }
 
 export interface ZenReviewRow {
+  resolution?: string
   id: string
   status: 'new' | 'listed' | 'missing' | 'noPrice' | 'noAccess'
   model?: string

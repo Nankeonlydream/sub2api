@@ -56,15 +56,21 @@ func normalizeZenVeo(in []zenVeoVideoEntry) ([]zenVeoVideoEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool, len(in))
+	seen := make(map[[2]string]bool, len(in))
+	units := make(map[string]bool)
 	out := make([]zenVeoVideoEntry, len(in))
 	for i, e := range in {
 		e.SeedanceCatalogEntry = normalized[i]
 		e.UpstreamModel = strings.TrimSpace(e.UpstreamModel)
-		if !validAPIKeyModelID(e.UpstreamModel) || strings.ContainsAny(e.UpstreamModel, "*?") || seen[e.UpstreamModel] {
-			return nil, seedanceCatalogError(i, "invalid or duplicate upstream model ID")
+		key := [2]string{e.UpstreamModel, e.Resolution}
+		if !validAPIKeyModelID(e.UpstreamModel) || strings.ContainsAny(e.UpstreamModel, "*?") || seen[key] {
+			return nil, seedanceCatalogError(i, "invalid or duplicate upstream model and resolution")
 		}
-		seen[e.UpstreamModel] = true
+		if clip, exists := units[e.UpstreamModel]; exists && clip != e.PerRequest {
+			return nil, seedanceCatalogError(i, "billing unit must match across resolutions")
+		}
+		units[e.UpstreamModel] = e.PerRequest
+		seen[key] = true
 		if e.Name == "" {
 			return nil, seedanceCatalogError(i, "display name is required")
 		}

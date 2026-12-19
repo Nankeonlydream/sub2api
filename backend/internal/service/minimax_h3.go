@@ -603,7 +603,14 @@ func (s *OpenAIGatewayService) forwardOpenAIVideosRelay(ctx context.Context, c *
 		return s.downloadRelayVideo(ctx, c, relay, account, contentURL, token, result)
 	}
 	c.Header("Cache-Control", "private, no-store")
-	writeGrokMediaResponse(c, resp, relay.clientBody(responseBody), s.responseHeaderFilter)
+	clientBody := relay.clientBody(responseBody)
+	// The provider can omit resolution when accepting a multi-tier model.
+	if endpoint == relay.Create && relay.Name == zenVeoVideoRelay.Name && result.Model != "" {
+		if out, err := sjson.SetBytes(clientBody, "model", result.Model); err == nil {
+			clientBody = out
+		}
+	}
+	writeGrokMediaResponse(c, resp, clientBody, s.responseHeaderFilter)
 	return result, nil
 }
 

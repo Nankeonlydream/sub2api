@@ -21,14 +21,14 @@
         </button>
       </div>
       <div v-if="groups[filter].length" class="max-h-80 divide-y overflow-y-auto rounded-lg bg-white px-3 dark:divide-dark-600 dark:bg-dark-900">
-        <article v-for="row in groups[filter]" :key="row.id" class="space-y-1.5 py-3" :data-upstream="row.id">
+        <article v-for="row in groups[filter]" :key="row.model || row.id" class="space-y-1.5 py-3" :data-upstream="row.id">
           <div class="flex flex-wrap items-center gap-2">
-            <strong class="mr-auto break-all text-sm">{{ row.id }}</strong>
+            <strong class="mr-auto break-all text-sm">{{ row.id }}{{ row.resolution ? ' · ' + row.resolution : '' }}</strong>
             <span v-if="row.status !== 'listed'" class="font-medium text-primary-700 dark:text-primary-300">{{ tr(row.status) }}</span>
             <span v-else-if="!row.linked" class="text-amber-700 dark:text-amber-300">{{ tr('unlinked') }}</span>
             <button v-if="row.draft && !staged.includes(row.id)" type="button" class="btn btn-secondary btn-sm" data-action="stage"
               :disabled="disabled || busy || tariff[row.draft.model] != null" @click="emit('stage', row.draft)">{{ tr('stage') }}</button>
-            <button v-if="staged.includes(row.id)" type="button" class="btn btn-sm btn-secondary" @click="emit('locate', row.id)">
+            <button v-if="staged.includes(row.id)" type="button" class="btn btn-sm btn-secondary" @click="emit('locate', row.model || row.id)">
               {{ tr(row.status === 'new' ? 'staged' : 'locate') }}
             </button>
             <button v-if="row.model && row.status === 'listed' && !row.linked && !row.changes.length && Number(tariff[row.model]) > 0"
@@ -88,7 +88,7 @@ const groups = computed(() => {
     all,
   }
 })
-const available = computed(() => groups.value.all.length - groups.value.removed.length)
+const available = computed(() => new Set(groups.value.all.filter(r => r.status === 'listed' || r.status === 'new').map(r => r.id)).size)
 const managed = computed(() => groups.value.all.filter(row => row.model).length)
 function amount(prices: Record<string, number>) {
   return Object.entries(prices).map(([k, v]) => (k === 'base' ? '' : k + ' ') + Number(v.toFixed(8))).join(' / ')

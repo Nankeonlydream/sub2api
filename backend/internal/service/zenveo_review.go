@@ -40,6 +40,7 @@ type zenReviewRow struct {
 	ID           string             `json:"id"`
 	Status       string             `json:"status"`
 	Model        string             `json:"model,omitempty"`
+	Resolution   string             `json:"resolution,omitempty"`
 	Linked       bool               `json:"linked"`
 	Description  string             `json:"description"`
 	Prices       map[string]float64 `json:"prices"`
@@ -179,6 +180,7 @@ func zenCompare(p zenPublicPrice, saved *zenVeoVideoEntry, before zenPriceMark) 
 	r := zenReviewRow{ID: p.ID, Status: "new", Description: p.Description, Prices: rates, Unit: unit, Surcharge: extra, Changes: []string{}}
 	if saved != nil {
 		r.Model = saved.Model
+		r.Resolution = saved.Resolution
 		r.Status = "listed"
 	}
 	warn := func(code string) {
@@ -204,7 +206,11 @@ func zenCompare(p zenPublicPrice, saved *zenVeoVideoEntry, before zenPriceMark) 
 		res = suffix
 	}
 	if len(p.Resolutions) > 1 {
-		warn("multi")
+		if saved != nil && slices.ContainsFunc(p.Resolutions, func(v string) bool { return strings.EqualFold(v, saved.Resolution) }) && (rates[saved.Resolution] > 0 || rates["base"] > 0) {
+			res = saved.Resolution
+		} else {
+			warn("multi")
+		}
 	}
 	if len(p.Resolutions) == 1 {
 		v := strings.ToLower(p.Resolutions[0])
@@ -248,7 +254,12 @@ func zenCompare(p zenPublicPrice, saved *zenVeoVideoEntry, before zenPriceMark) 
 	if _, err := normalizeZenVeo([]zenVeoVideoEntry{draft}); err != nil && len(r.Changes) == 0 {
 		warn("params")
 	}
-	mark := zenPriceMark{Prices: rates, Unit: unit, Formula: zenFingerprint(p.Expr), Params: zenFingerprint([]any{res, p.Resolutions, dur, refs, p.Endpoints})}
+	// Each upstream ID has a single baseline shared by all of its tiers.
+	baselineRes := res
+	if len(p.Resolutions) > 1 {
+		baselineRes = zenRes(p.Description)
+	}
+	mark := zenPriceMark{Prices: rates, Unit: unit, Formula: zenFingerprint(p.Expr), Params: zenFingerprint([]any{baselineRes, p.Resolutions, dur, refs, p.Endpoints})}
 	if before.Unit != "" && unit != "" {
 		changed := before.Unit != unit || before.Formula != "" && before.Formula != mark.Formula
 		if before.Formula == "" {
@@ -364,11 +375,11 @@ func (s *AccountTestService) CheckZenVeo(ctx context.Context, req ZenReviewReque
 	} else if !errors.Is(err, ErrSettingNotFound) {
 		return out, err
 	}
-	saved := map[string]*zenVeoVideoEntry{}
+	saved := map[string][]*zenVeoVideoEntry{}
 	mapping := rawUpstreamModelMapping(a)
 	for i := range catalog.Entries {
 		e := &catalog.Entries[i]
-		saved[e.UpstreamModel] = e
+		saved[e.UpstreamModel] = append(saved[e.UpstreamModel], e)
 		if !ids[e.UpstreamModel] || prices[e.UpstreamModel].ID == "" {
 			status := "missing"
 			if ids[e.UpstreamModel] {
@@ -376,7 +387,7 @@ func (s *AccountTestService) CheckZenVeo(ctx context.Context, req ZenReviewReque
 			} else if prices[e.UpstreamModel].ID != "" {
 				status = "noAccess"
 			}
-			out.Rows = append(out.Rows, zenReviewRow{ID: e.UpstreamModel, Model: e.Model, Status: status, Changes: []string{}})
+			out.Rows = append(out.Rows, zenReviewRow{ID: e.UpstreamModel, Model: e.Model, Resolution: e.Resolution, Status: status, Changes: []string{}})
 		}
 	}
 	for id, p := range prices {
@@ -389,22 +400,29 @@ func (s *AccountTestService) CheckZenVeo(ctx context.Context, req ZenReviewReque
 		if saved[id] == nil && (p.Category != "video" || !zenFamily.MatchString(id)) {
 			continue
 		}
-		r, m := zenCompare(p, saved[id], marks[id])
-		if r.Model != "" {
-			r.Linked = mapping[r.Model] == id
+		tiers := saved[id]
+		if len(tiers) == 0 {
+			tiers = []*zenVeoVideoEntry{nil}
 		}
-		if r.Draft != nil {
-			for _, e := range catalog.Entries {
-				if e.Model == r.Draft.Model {
-					r.Draft = nil
-					r.Changes = append(r.Changes, "collision")
-					break
+		before := marks[id]
+		for _, tier := range tiers {
+			r, m := zenCompare(p, tier, before)
+			if r.Model != "" {
+				r.Linked = mapping[r.Model] == id
+			}
+			if r.Draft != nil {
+				for _, e := range catalog.Entries {
+					if e.Model == r.Draft.Model {
+						r.Draft = nil
+						r.Changes = append(r.Changes, "collision")
+						break
+					}
 				}
 			}
-		}
-		out.Rows = append(out.Rows, r)
-		if m.Unit != "" && len(m.Prices) > 0 {
-			marks[id] = m
+			out.Rows = append(out.Rows, r)
+			if m.Unit != "" && len(m.Prices) > 0 {
+				marks[id] = m
+			}
 		}
 	}
 	for id := range ids {
@@ -412,7 +430,12 @@ func (s *AccountTestService) CheckZenVeo(ctx context.Context, req ZenReviewReque
 			out.Rows = append(out.Rows, zenReviewRow{ID: id, Status: "noPrice", Changes: []string{}})
 		}
 	}
-	slices.SortFunc(out.Rows, func(a, b zenReviewRow) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(out.Rows, func(a, b zenReviewRow) int {
+		if a.ID == b.ID {
+			return strings.Compare(a.Model, b.Model)
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 	out.Digest = zenFingerprint([]any{req.GroupID, a.ID, catalog.Revision, out.Rows, marks})
 	if req.Accept != "" || link {
 		if req.AccountID != a.ID || req.Accept != out.Digest {

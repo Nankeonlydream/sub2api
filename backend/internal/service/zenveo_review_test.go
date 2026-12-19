@@ -131,3 +131,51 @@ func TestZenVeoManualReviewOnly(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestZenVeoResolutionVariants(t *testing.T) {
+	s, up, repo, req := zenReviewFixture(t)
+	ctx := context.Background()
+	p := zenPublicPrice{ID: "seedance2.5", Category: "video", Endpoints: []string{"openai-video"}, Resolutions: []string{"720p", "1080p", "4k"}, Description: "30图10音/5-30秒/", Expr: `u("resolution") == "720p" ? tier("720p", u("video_count") * 1) : u("resolution") == "1080p" ? tier("1080p", u("video_count") * 2) : tier("4K", u("video_count") * 3)`}
+	var entries []zenVeoVideoEntry
+	mapping := map[string]any{}
+	for _, res := range p.Resolutions {
+		e := zenVeoVideoModels[zenTestModel]
+		e.UpstreamModel = p.ID
+		e.Model = "zenveo-fast-" + res
+		e.Resolution = res
+		e.PerRequest = true
+		e.MaxReferenceVideos = 0
+		entries = append(entries, e)
+		mapping[e.Model] = p.ID
+	}
+	_, err := normalizeZenVeo(entries)
+	require.NoError(t, err)
+	dup := entries[0]
+	dup.Model = "zenveo-duplicate"
+	_, err = normalizeZenVeo(append(entries, dup))
+	require.Error(t, err)
+	repo.account.Credentials["model_mapping"] = mapping
+	raw, _ := json.Marshal(entries)
+	s.settingService.settingRepo.(zenCatalogRepo).values[zenVeoCatalogSettingKey] = string(raw)
+	cat, err := s.settingService.GetZenVeoCatalog(ctx)
+	require.NoError(t, err)
+	req.Revision = cat.Revision
+	prices, _ := json.Marshal(map[string]any{"success": true, "data": []zenPublicPrice{p}})
+	check := func() ZenReview {
+		up.responses = []*http.Response{grokMediaContentStatusResponse(`{"data":[{"id":"seedance2.5"}]}`), grokMediaContentStatusResponse(string(prices))}
+		out, err := s.CheckZenVeo(ctx, req, false)
+		require.NoError(t, err)
+		require.Len(t, out.Rows, 3)
+		for _, r := range out.Rows {
+			require.True(t, r.Linked)
+			require.Equal(t, "zenveo-fast-"+r.Resolution, r.Model)
+			require.Empty(t, r.Changes)
+		}
+		return out
+	}
+	first := check()
+	req.Accept = first.Digest
+	check()
+	req.Accept = ""
+	require.Equal(t, first.Digest, check().Digest)
+}

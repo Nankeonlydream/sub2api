@@ -220,7 +220,7 @@ function rowFromEntry(entry: CatalogEntry): Row {
 }
 
 function locate(id: string) {
-  const row = rows.value.find(row => row.upstream === id)
+  const row = rows.value.find(row => zenID(row) === id) || rows.value.find(row => row.upstream === id)
   if (!row) return
   const element = document.getElementById('catalog-row-' + row.key)
   element?.scrollIntoView?.({ block: 'center' })

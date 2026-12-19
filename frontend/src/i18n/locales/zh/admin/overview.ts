@@ -1175,7 +1175,7 @@ export default {
             account: '上游账号',
             refresh: '重新检查',
             loading: '正在核对…',
-            summary: '当前账号匹配 {count} 个型号 · 站内目录 {managed} 个 · {time} 核对。各分类可能重叠。',
+            summary: '当前账号匹配 {count} 个型号 · 站内目录 {managed} 个规格 · {time} 核对。各分类可能重叠。',
             new: '待新增',
             removed: '不可用',
             price: '报价变化',

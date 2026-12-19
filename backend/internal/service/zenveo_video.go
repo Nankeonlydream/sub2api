@@ -118,7 +118,7 @@ func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, a
 		return skippedUpstreamModelSync("empty", nil), nil
 	}
 	slices.Sort(models)
-	return &UpstreamModelCatalog{Models: models, ModelMapping: mapping, DiscoverySource: "upstream"}, nil
+	return &UpstreamModelCatalog{Models: slices.Compact(models), ModelMapping: mapping, DiscoverySource: "upstream"}, nil
 }
 func (s *AccountTestService) zenVeoIDs(ctx context.Context, account *Account) (map[string]bool, error) {
 	if err := account.ValidateInitialProxy(); err != nil {
@@ -297,7 +297,15 @@ func rewriteZenVeoVideoBody(body []byte) []byte {
 		}
 	}
 	if model := gjson.GetBytes(body, "model").String(); model != "" {
-		if out, err := sjson.SetBytes(body, "model", zenVeoModelPrefix+strings.ToLower(model)); err == nil {
+		clientModel := zenVeoModelPrefix + strings.ToLower(model)
+		resolution := gjson.GetBytes(body, "resolution").String()
+		for _, e := range currentZenVeo().entries {
+			if e.UpstreamModel == model && strings.EqualFold(e.Resolution, resolution) {
+				clientModel = e.Model
+				break
+			}
+		}
+		if out, err := sjson.SetBytes(body, "model", clientModel); err == nil {
 			body = out
 		}
 	}
