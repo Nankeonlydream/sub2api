@@ -212,7 +212,7 @@ func QuoteSeedanceVideo(prices map[string]map[string]float64, model string, seco
 	if !tier.PerRequest {
 		total *= float64(seconds)
 	}
-	if price < 0 || math.IsNaN(price) || math.IsInf(total, 0) {
+	if price < 0 || (price == 0 && isZenVeoVideoModelID(model)) || math.IsNaN(price) || math.IsInf(total, 0) {
 		return 0, fmt.Errorf("invalid Seedance group video price")
 	}
 	return total, nil

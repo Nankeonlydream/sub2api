@@ -96,6 +96,31 @@ func (a *Account) supportsZenVeoVideoModel(model string) bool {
 // Sync has two sources: the managed video capabilities and the current
 // key's live allowlist. Neither can independently enable a CatBee model.
 func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, account *Account) (*UpstreamModelCatalog, error) {
+	seen, err := s.zenVeoIDs(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	if seen == nil {
+		return skippedUpstreamModelSync("unverified_catalog", nil), nil
+	}
+	entries := currentZenVeo().entries
+	models := make([]string, 0, len(entries))
+	mapping := make(map[string]string)
+	for _, entry := range entries {
+		if seen[entry.UpstreamModel] {
+			models = append(models, entry.UpstreamModel)
+			mapping[entry.Model] = entry.UpstreamModel
+		}
+	}
+	if len(mapping) == 0 {
+		// An empty replacement must not leave a DeepSeek account with its
+		// generic model defaults or hide every model after a Key scope change.
+		return skippedUpstreamModelSync("empty", nil), nil
+	}
+	slices.Sort(models)
+	return &UpstreamModelCatalog{Models: models, ModelMapping: mapping, DiscoverySource: "upstream"}, nil
+}
+func (s *AccountTestService) zenVeoIDs(ctx context.Context, account *Account) (map[string]bool, error) {
 	if err := account.ValidateInitialProxy(); err != nil {
 		return nil, err
 	}
@@ -120,14 +145,16 @@ func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, a
 	}
 	var response struct {
 		Data          []struct{ ID string } `json:"data"`
+		Success       *bool                 `json:"success"`
+		Next          string                `json:"next_page_token"`
 		HasMore       bool                  `json:"has_more"`
 		NextPageToken string                `json:"nextPageToken"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil || response.Data == nil {
 		return nil, newUpstreamModelSyncUpstreamError("Invalid ZenVeo model list response", err)
 	}
-	if response.HasMore || response.NextPageToken != "" {
-		return skippedUpstreamModelSync("unverified_catalog", nil), nil
+	if (response.Success != nil && !*response.Success) || response.Next != "" || response.HasMore || response.NextPageToken != "" {
+		return nil, nil
 	}
 	seen := make(map[string]bool, len(response.Data))
 	for _, row := range response.Data {
@@ -138,22 +165,7 @@ func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, a
 		}
 		seen[row.ID] = true
 	}
-	entries := currentZenVeo().entries
-	models := make([]string, 0, len(entries))
-	mapping := make(map[string]string)
-	for _, entry := range entries {
-		if seen[entry.UpstreamModel] {
-			models = append(models, entry.UpstreamModel)
-			mapping[entry.Model] = entry.UpstreamModel
-		}
-	}
-	if len(mapping) == 0 {
-		// An empty replacement must not leave a DeepSeek account with its
-		// generic model defaults or hide every model after a Key scope change.
-		return skippedUpstreamModelSync("empty", nil), nil
-	}
-	slices.Sort(models)
-	return &UpstreamModelCatalog{Models: models, ModelMapping: mapping, DiscoverySource: "upstream"}, nil
+	return seen, nil
 }
 
 var zenVeoVideoRelay = openAIVideosRelay{

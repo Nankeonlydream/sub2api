@@ -8,7 +8,11 @@
           @click="switchLine(line === 'zenveo')">{{ line === 'zenveo' ? 'ZenVeo' : tc('legacy') }}</button>
       </div>
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ tc(isZen ? 'zenHint' : 'hint') }}</p>
-      <div v-for="(row, index) in rows" :key="row.key" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="seedance-catalog-row">
+      <ZenVeoReview v-if="show && isZen && groupId && revision && !failed"
+        :group-id="groupId" :revision="revision" :tariff="tariff || {}" :multiplier="multiplier ?? 1"
+        :staged="rows.map(row => row.upstream.trim())" :dirty="initial !== JSON.stringify(rows)" :disabled="busy"
+        @stage="stage" @locate="locate" />
+      <div v-for="(row, index) in rows" :id="'catalog-row-' + row.key" :key="row.key" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="seedance-catalog-row">
         <div class="grid grid-cols-1 gap-2" :class="isZen ? 'sm:grid-cols-2' : 'sm:grid-cols-3'">
           <label v-if="isZen" class="text-xs">{{ tc('model') }}
             <input v-model="row.upstream" class="input mt-1 font-mono" data-field="upstream" />
@@ -89,8 +93,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ZenVeoReview from './ZenVeoReview.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { useAppStore } from '@/stores/app'
 import { getZenVeoCatalog, saveZenVeoCatalog, type ZenVeoEntry, getSeedanceCatalog, resetSeedanceCatalog, saveSeedanceCatalog } from '@/api/admin/seedanceCatalog'
@@ -114,7 +119,7 @@ import {
 // Edits the catalog of relay model IDs (Seedance, or MiniMax-H3 with
 // family="minimax"). Saving replaces the whole list; the backend validates it
 // again.
-const props = defineProps<{ show: boolean; preferZen?: boolean; family?: 'seedance' | 'minimax' }>()
+const props = defineProps<{ show: boolean; groupId?: number; tariff?: Record<string, string | number | null>; multiplier?: number; preferZen?: boolean; family?: 'seedance' | 'minimax' }>()
 const emit = defineEmits<{ close: []; saved: [state: SeedanceCatalogState | MiniMaxCatalogState] }>()
 const { t, te } = useI18n()
 const appStore = useAppStore()
@@ -173,8 +178,8 @@ const resolutions = computed(() => isMiniMax ? MINIMAX_H3_RESOLUTIONS
 const rows = ref<Row[]>([])
 const busy = ref(false)
 const failed = ref(false)
-let initial = ''
-let revision = ''
+const initial = ref('')
+const revision = ref('')
 let nextKey = 0
 let request = 0
 
@@ -184,7 +189,7 @@ function zenID(row: Row) {
 
 function switchLine(zen: boolean) {
   if (isZen.value === zen) return
-  if (initial !== JSON.stringify(rows.value) && !window.confirm(tc('discard'))) return
+  if (initial.value !== JSON.stringify(rows.value) && !window.confirm(tc('discard'))) return
   isZen.value = zen
   void load()
 }
@@ -214,6 +219,20 @@ function rowFromEntry(entry: CatalogEntry): Row {
   }
 }
 
+function locate(id: string) {
+  const row = rows.value.find(row => row.upstream === id)
+  if (!row) return
+  const element = document.getElementById('catalog-row-' + row.key)
+  element?.scrollIntoView?.({ block: 'center' })
+  element?.querySelector<HTMLInputElement>('input[data-field="name"]')?.focus({ preventScroll: true })
+}
+
+function stage(entry: ZenVeoEntry) {
+  if (busy.value || !isZen.value || rows.value.some(row => row.upstream.trim() === entry.upstream_model || zenID(row).toLowerCase() === entry.model)) return
+  rows.value.unshift({ ...rowFromEntry(entry), saved: false })
+  void nextTick(() => locate(entry.upstream_model))
+}
+
 function parseAllowed(text: string): number[] | null {
   const parts = text.split(/[\s,，、]+/).filter(Boolean)
   const numbers = parts.map(Number)
@@ -238,11 +257,12 @@ async function load() {
   busy.value = true
   failed.value = false
   rows.value = []
+  revision.value = ''
   try {
     if (isZen.value) {
       const state = await getZenVeoCatalog()
       if (id !== request) return
-      revision = state.revision
+      revision.value = state.revision
       rows.value = state.entries.map(rowFromEntry)
     } else {
       const state = await api.get()
@@ -255,7 +275,7 @@ async function load() {
     appStore.showError(messageOf(error) || tc('loadFailed'))
   } finally {
     if (id === request) {
-      initial = JSON.stringify(rows.value)
+      initial.value = JSON.stringify(rows.value)
       busy.value = false
     }
   }
@@ -263,6 +283,10 @@ async function load() {
 
 async function save() {
   if (isZen.value && !rows.value.length && !window.confirm(tc('clearZen'))) return
+  if (isZen.value && rows.value.some(row => !row.saved && props.tariff?.[zenID(row).toLowerCase()] != null)) {
+    appStore.showError(tc('review.oldPrice'))
+    return
+  }
   const entries: CatalogEntry[] = []
   for (const [index, row] of rows.value.entries()) {
     const allowed = row.allowedText.trim() ? parseAllowed(row.allowedText) : []
@@ -298,7 +322,7 @@ async function save() {
   busy.value = true
   try {
     const state = isZen.value
-      ? await saveZenVeoCatalog({ entries: entries as ZenVeoEntry[], revision })
+      ? await saveZenVeoCatalog({ entries: entries as ZenVeoEntry[], revision: revision.value })
       : await api.save(entries)
     api.apply(state)
     appStore.showSuccess(tc('saved'))

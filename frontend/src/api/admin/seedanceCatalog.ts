@@ -36,3 +36,29 @@ export async function getZenVeoCatalog(): Promise<ZenVeoCatalog> {
 export async function saveZenVeoCatalog(catalog: ZenVeoCatalog): Promise<SeedanceCatalogState> {
   return (await apiClient.put<SeedanceCatalogState>(zenVeoPath, catalog)).data
 }
+
+export interface ZenReviewRow {
+  id: string
+  status: 'new' | 'listed' | 'missing' | 'noPrice' | 'noAccess'
+  model?: string
+  linked: boolean
+  description: string
+  prices: Record<string, number> | null
+  previous?: Record<string, number>
+  previous_unit?: string
+  unit: string
+  changes: string[]
+  draft?: ZenVeoEntry
+}
+export interface ZenReview {
+  accounts: { id: number; name: string }[]
+  account_id: number
+  digest: string
+  rows: ZenReviewRow[]
+}
+
+export async function checkZenVeo(group: number, revision: string, account: number, accept = '', model = ''): Promise<ZenReview> {
+  return (await apiClient.post<ZenReview>(zenVeoPath + (model ? '/link' : '/check'), {
+    group_id: group, revision, account_id: account, accept, model,
+  })).data
+}

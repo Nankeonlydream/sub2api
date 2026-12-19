@@ -2938,7 +2938,7 @@ function filterModels(models: string[]) {
       return sortSeedanceModels(
         clean.filter(model => isSeedanceVideoModel(model) && !isGrokRelayVideoModel(model) &&
           (model.toLowerCase().startsWith('zenveo-')
-            ? prices?.[SEEDANCE_VIDEO_PRICE_FAMILY]?.[model.toLowerCase()] != null : relayPriced(model))),
+            ? Number(prices?.[SEEDANCE_VIDEO_PRICE_FAMILY]?.[model.toLowerCase()]) > 0 : relayPriced(model))),
         prices?.[SEEDANCE_VIDEO_PRICE_FAMILY],
       )
     }

@@ -10,7 +10,7 @@
       </button>
       <span v-if="customized" class="ml-2 text-xs text-primary-600 dark:text-primary-400">{{ t('admin.groups.videoPricing.seedanceCatalogCustomized') }}</span>
     </div>
-    <SeedanceCatalogEditor :prefer-zen="zenGroup" :show="catalogOpen" @close="catalogOpen = false" @saved="onCatalogSaved" />
+    <SeedanceCatalogEditor :group-id="grokOnly ? undefined : groupId" :tariff="tariff" :multiplier="multiplier" :prefer-zen="zenGroup" :show="catalogOpen" @close="catalogOpen = false" @saved="onCatalogSaved" />
     <div v-if="enabled" class="mt-3 space-y-4">
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.groups.videoPricing.seedanceHint') }}</p>
       <button v-if="zenGroup" type="button" class="btn btn-secondary btn-sm" @click="showOthers = !showOthers">
@@ -49,7 +49,7 @@ import type { VideoModelPricesForm } from './groupsVideoModelPricing'
 // One USD price per catalog model: per second or per request as the upstream
 // sells it. A blank model is not sold in this group. Grok groups (grokOnly)
 // list the relay Grok lines (e.g. heavy-grok-720p) plus muse-video.
-const props = defineProps<{ modelValue: VideoModelPricesForm; multiplier: number; grokOnly?: boolean }>()
+const props = defineProps<{ modelValue: VideoModelPricesForm; multiplier: number; grokOnly?: boolean; groupId?: number }>()
 const emit = defineEmits<{ 'update:modelValue': [value: VideoModelPricesForm] }>()
 const { t } = useI18n()
 type Row = SeedanceVideoTier & { model: string }
@@ -70,7 +70,7 @@ const zenGroup = computed(() => {
 })
 function effectivePrice(model: string) {
   const base = tariff.value[model]
-  return base == null || base === '' ? undefined : Number(base) * Math.max(0, props.multiplier)
+  return base == null || base === '' || (model.startsWith('zenveo-') && Number(base) <= 0) ? undefined : Number(base) * Math.max(0, props.multiplier)
 }
 const rows = computed<Row[]>(() => {
   const tiers = new Map(seedanceCatalogModels()
