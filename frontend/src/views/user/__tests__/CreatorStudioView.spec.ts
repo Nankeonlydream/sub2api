@@ -41,8 +41,10 @@ const {
   readHistoryImages,
   getCreatorCosts,
   getMiniMaxCatalog,
+  getSeedanceCatalog,
 } = vi.hoisted(() => ({
   getMiniMaxCatalog: vi.fn(),
+  getSeedanceCatalog: vi.fn(),
   readHistoryImages: vi.fn(),
   getCreatorCosts: vi.fn(),
   createKey: vi.fn(),
@@ -94,6 +96,7 @@ vi.mock('@/api/creator', () => ({
   getCreatorImagePricing: getImagePricing,
   getCreatorVideoPricing: getVideoPricing,
   getCreatorMiniMaxCatalog: getMiniMaxCatalog,
+  getCreatorSeedanceCatalog: getSeedanceCatalog,
   createCreatorVideo: createVideo,
   getCreatorVideoStatus: getVideoStatus,
   getCreatorVideoContent: getVideoContent,
@@ -264,6 +267,7 @@ describe('CreatorStudioView', () => {
     vi.clearAllMocks()
     getCreatorCosts.mockResolvedValue({})
     getMiniMaxCatalog.mockReset().mockResolvedValue({ customized: false, entries: [] })
+    getSeedanceCatalog.mockReset().mockResolvedValue({ customized: false, entries: [] })
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
     getVideoPricing.mockReset().mockResolvedValue({ currency: 'USD', prices: { '480p': Array.from({ length: 15 }, (_, i) => (i + 1) * 0.05), '720p': Array.from({ length: 15 }, (_, i) => (i + 1) * 0.1) } })
@@ -5441,6 +5445,35 @@ describe('CreatorStudioView', () => {
       const { applyMiniMaxCatalog } = await import('@/utils/miniMaxH3')
       applyMiniMaxCatalog(null)
     }
+  })
+
+  it('shows the effective ZenVeo unit price on each option without changing its model ID', async () => {
+    const clip = 'zenveo-dola2.0'
+    const second = 'zenveo-ttseadanco2.5-720'
+    const sdGroup = { ...group, id: 7800, name: 'Seedance', description: '', platform: 'deepseek', rate_multiplier: 2,
+      video_model_prices: { seedance: { [clip]: 0.8, [second]: 0.3, 'zenveo-unavailable': 4 } } } as Group
+    const sdKey = { ...createdKey, id: 31, key: 'sk-sd', group_id: sdGroup.id, group: sdGroup }
+    listGroups.mockResolvedValue([group, sdGroup])
+    listKeys.mockResolvedValue({ items: [createdKey, sdKey], total: 2, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: second }, { id: clip }])
+    const tier = { resolution: '720p', min_seconds: 5, max_seconds: 15, max_reference_images: 9, note: '' }
+    getSeedanceCatalog.mockResolvedValue({ customized: false, entries: [], zenveo_entries: [
+      { ...tier, model: clip, name: 'dola2.0 · ZenVeo', per_request: true },
+      { ...tier, model: second, name: 'TTseadanco2.5-720 · ZenVeo', per_request: false },
+    ] })
+    const { applySeedanceCatalog } = await import('@/utils/seedanceVideo')
+    onTestFinished(() => applySeedanceCatalog(null))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await openGrokVideo(wrapper)
+    await flushPromises()
+    await wrapper.findAll('.video-capability-switch button')[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('#creator-model option').map(option => option.text())).toEqual([
+      'Dola2.0 · 720p · 按条 · 1.60元/条',
+      'TTseadanco2.5 · 720p · 按秒 · 0.60元/s',
+    ])
+    expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe(clip)
   })
 
   it('lists priced Seedance lines in catalog order with a line hint', async () => {

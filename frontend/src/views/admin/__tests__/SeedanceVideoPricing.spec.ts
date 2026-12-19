@@ -1,7 +1,8 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { describe, expect, it, vi } from 'vitest'
+import { getSeedanceCatalog } from '@/api/admin/seedanceCatalog'
 import SeedanceVideoPricing from '../SeedanceVideoPricing.vue'
 import { createVideoModelPricesForm, serializeVideoModelPrices } from '../groupsVideoModelPricing'
 import { isGrokRelayVideoModel, isMuseVideoModel, SEEDANCE_VIDEO_TIERS } from '@/utils/seedanceVideo'
@@ -46,5 +47,15 @@ describe('Seedance video pricing', () => {
     await wrapper.get('input[type="checkbox"]').setValue(false)
     const next = wrapper.emitted('update:modelValue')!.at(-1)![0] as Form
     expect(serializeVideoModelPrices(next).seedance).toBeUndefined()
+  })
+
+  it('previews only the managed provider for a ZenVeo-only group', async () => {
+    vi.mocked(getSeedanceCatalog).mockResolvedValueOnce({ customized: false, entries: [], zenveo_entries: [
+      { model: 'zenveo-x', name: 'Dola2.0', note: '', resolution: '720p', min_seconds: 5, max_seconds: 15, per_request: true, max_reference_images: 9 },
+    ] })
+    const wrapper = render({ seedance: { 'zenveo-x': 3.2 } })
+    await flushPromises()
+    expect(wrapper.findAll('input[data-model]')).toHaveLength(1)
+    expect(wrapper.text()).toContain('Dola2.0 · 720p · 按条 · 1.60元/条')
   })
 })

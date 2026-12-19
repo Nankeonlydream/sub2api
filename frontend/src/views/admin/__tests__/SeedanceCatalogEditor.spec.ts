@@ -3,7 +3,7 @@ import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { describe, expect, it, vi } from 'vitest'
 import SeedanceCatalogEditor from '../SeedanceCatalogEditor.vue'
-import { saveSeedanceCatalog } from '@/api/admin/seedanceCatalog'
+import { saveSeedanceCatalog, saveZenVeoCatalog } from '@/api/admin/seedanceCatalog'
 import { getMiniMaxCatalog, saveMiniMaxCatalog } from '@/api/admin/miniMaxCatalog'
 import { miniMaxH3Tier } from '@/utils/miniMaxH3'
 
@@ -17,6 +17,13 @@ vi.mock('@/api/admin/seedanceCatalog', () => ({
   }),
   saveSeedanceCatalog: vi.fn().mockImplementation(async entries => ({ customized: true, entries })),
   resetSeedanceCatalog: vi.fn(),
+  getZenVeoCatalog: vi.fn().mockResolvedValue({
+    revision: 'v1',
+    entries: [{ model: 'zenveo-stable', upstream_model: 'Original', name: 'Old', note: '', resolution: '4k',
+      min_seconds: 5, max_seconds: 15, per_request: false, max_reference_images: 30,
+      max_reference_videos: 10, max_reference_audios: 3, aspect_ratios: ['9:16', '16:9'] }],
+  }),
+  saveZenVeoCatalog: vi.fn().mockImplementation(async ({ entries }) => ({ customized: false, entries: [], zenveo_entries: entries })),
 }))
 
 vi.mock('@/api/admin/miniMaxCatalog', () => ({
@@ -76,5 +83,29 @@ describe('Seedance catalog editor', () => {
     expect(saved[0]).toEqual(expect.objectContaining({ allowed_seconds: [5, 6, 7, 9, 10, 11, 12, 13, 14, 15], per_request: true }))
     // Saving switches the app to the new names at once.
     expect(miniMaxH3Tier('xminimex-h3')?.name).toBe('H3 原生 2K')
+  })
+
+  it('keeps ZenVeo IDs and limits on rename and generates a stable ID for additions', async () => {
+    const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+    const wrapper = mount(SeedanceCatalogEditor, {
+      props: { show: true, preferZen: true },
+      global: { plugins: [i18n, createPinia()], stubs: { BaseDialog: BaseDialogStub } },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-action="reset"]').exists()).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('[data-field="model"]').element.readOnly).toBe(true)
+    await wrapper.get('[data-field="upstream"]').setValue('New-Case')
+    await wrapper.get('[data-field="name"]').setValue('Display')
+    await wrapper.get('[data-action="add"]').trigger('click')
+    await wrapper.findAll('[data-field="upstream"]')[1].setValue('Other')
+    await wrapper.findAll('[data-field="name"]')[1].setValue('New')
+    await wrapper.get('[data-action="save"]').trigger('click')
+    await flushPromises()
+    const saved = vi.mocked(saveZenVeoCatalog).mock.calls[0][0]
+    expect(saved.revision).toBe('v1')
+    expect(saved.entries[0]).toMatchObject({ model: 'zenveo-stable', upstream_model: 'New-Case', name: 'Display',
+      resolution: '4k', max_reference_images: 30, max_reference_videos: 10, max_reference_audios: 3, aspect_ratios: ['9:16', '16:9'] })
+    expect(saved.entries[1]).toMatchObject({ model: 'zenveo-other', upstream_model: 'Other' })
+    expect(wrapper.emitted('saved')).toHaveLength(1)
   })
 })

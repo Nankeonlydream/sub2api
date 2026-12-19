@@ -781,6 +781,8 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.POST("/ip-risk/anonymous-unban", h.Admin.Setting.UnbanAnonymousAPI)
 		adminSettings.POST("/ip-risk/unban", h.Admin.Setting.UnbanIPRisk)
 		adminSettings.POST("/ip-risk/check", h.Admin.Setting.CheckIPRisk)
+		adminSettings.GET("/seedance-catalog/zenveo", h.Admin.Setting.GetZenVeoCatalog)
+		adminSettings.PUT("/seedance-catalog/zenveo", h.Admin.Setting.UpdateZenVeoCatalog)
 		adminSettings.GET("/seedance-catalog", h.Admin.Setting.GetSeedanceCatalog)
 		adminSettings.PUT("/seedance-catalog", h.Admin.Setting.UpdateSeedanceCatalog)
 		adminSettings.DELETE("/seedance-catalog", h.Admin.Setting.ResetSeedanceCatalog)

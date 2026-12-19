@@ -81,3 +81,27 @@ func (h *SettingHandler) ResetMiniMaxCatalog(c *gin.Context) {
 	}
 	response.Success(c, state)
 }
+
+// GetZenVeoCatalog exposes case-sensitive upstream IDs to admins only.
+func (h *SettingHandler) GetZenVeoCatalog(c *gin.Context) {
+	state, err := h.settingService.GetZenVeoCatalog(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, state)
+}
+
+func (h *SettingHandler) UpdateZenVeoCatalog(c *gin.Context) {
+	var req service.ZenVeoCatalog
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid ZenVeo catalog")
+		return
+	}
+	state, err := h.settingService.SetZenVeoCatalog(c.Request.Context(), req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, state)
+}

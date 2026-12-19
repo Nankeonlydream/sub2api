@@ -57,8 +57,9 @@ func loadZenVeoVideoCatalog() ([]zenVeoVideoEntry, map[string]zenVeoVideoEntry) 
 }
 
 func zenVeoSeedanceCatalogEntries() []SeedanceCatalogEntry {
-	entries := make([]SeedanceCatalogEntry, 0, len(zenVeoVideoEntries))
-	for _, entry := range zenVeoVideoEntries {
+	catalog := currentZenVeo()
+	entries := make([]SeedanceCatalogEntry, 0, len(catalog.entries))
+	for _, entry := range catalog.entries {
 		entries = append(entries, entry.SeedanceCatalogEntry)
 	}
 	return entries
@@ -87,11 +88,11 @@ func (a *Account) supportsZenVeoVideoModel(model string) bool {
 	if !isZenVeoVideoAccount(a) {
 		return false
 	}
-	entry, ok := zenVeoVideoModels[model]
+	entry, ok := currentZenVeo().models[model]
 	return ok && a.GetModelMapping()[model] == entry.UpstreamModel
 }
 
-// Sync has two sources: the bundled, priced video capabilities and the current
+// Sync has two sources: the managed video capabilities and the current
 // key's live allowlist. Neither can independently enable a CatBee model.
 func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, account *Account) (*UpstreamModelCatalog, error) {
 	if err := account.ValidateInitialProxy(); err != nil {
@@ -136,7 +137,7 @@ func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, a
 		}
 		seen[row.ID] = true
 	}
-	entries := zenVeoVideoEntries
+	entries := currentZenVeo().entries
 	models := make([]string, 0, len(entries))
 	mapping := make(map[string]string)
 	for _, entry := range entries {
@@ -171,10 +172,10 @@ func prepareZenVeoVideoCreate(account *Account, body []byte, result *OpenAIForwa
 		return nil, err
 	}
 	model := strings.ToLower(info.Model)
-	if !account.supportsZenVeoVideoModel(model) {
+	entry, ok := currentZenVeo().models[model]
+	if !ok || !isZenVeoVideoAccount(account) || account.GetModelMapping()[model] != entry.UpstreamModel || entry.Resolution != info.Resolution || !entry.tier().allows(info.DurationSeconds) {
 		return nil, fmt.Errorf("ZenVeo model is not enabled on this account")
 	}
-	entry := zenVeoVideoModels[model]
 	fields, err := parseZenVeoVideoFields(body, entry)
 	if err != nil {
 		return nil, err
@@ -204,7 +205,8 @@ type zenVeoVideoFields struct {
 
 func parseZenVeoVideoFields(body []byte, entry zenVeoVideoEntry) (zenVeoVideoFields, error) {
 	fields := zenVeoVideoFields{ratio: miniMaxH3Ratio(body)}
-	if fields.ratio != "" && !slices.Contains(seedanceCatalogAspectRatios, fields.ratio) && fields.ratio != "9:21" {
+	if fields.ratio != "" && ((!slices.Contains(seedanceCatalogAspectRatios, fields.ratio) && fields.ratio != "9:21") ||
+		(len(entry.AspectRatios) > 0 && !slices.Contains(entry.AspectRatios, fields.ratio))) {
 		return fields, fmt.Errorf("invalid ZenVeo aspect ratio")
 	}
 	if ratio := strings.TrimSpace(gjson.GetBytes(body, "aspect_ratio").String()); ratio != "" && ratio != fields.ratio {

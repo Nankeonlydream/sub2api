@@ -1,3 +1,4 @@
+import { formatScaled } from './pricing'
 import { shallowRef } from 'vue'
 
 export interface SeedanceVideoTier {
@@ -224,4 +225,15 @@ export function snapSeedanceSeconds(tier: Pick<SeedanceVideoTier, 'minSeconds' |
   if (direction > 0) return allowed.find(n => n >= clamped) ?? allowed[allowed.length - 1]
   if (direction < 0) return [...allowed].reverse().find(n => n <= clamped) ?? allowed[0]
   return allowed.reduce((best, n) => Math.abs(n - clamped) < Math.abs(best - clamped) ? n : best)
+}
+
+// Only the original bundled names include provider and resolution suffixes.
+// Preserve custom display names exactly as entered by the administrator.
+export function zenVeoOptionLabel(tier: SeedanceVideoTier, amount?: number) {
+  const name = / · ZenVeo$/i.test(tier.name)
+    ? tier.name.replace(/ · ZenVeo$/i, '').replace(/[- ](480p?|720p?|768p?|1080p?|2k|4k)$/i, '').replace(/^dola/i, 'Dola')
+    : tier.name
+  const price = amount != null && Number.isFinite(amount)
+    ? `${formatScaled(amount, 1, 2).slice(1)}元/${tier.perRequest ? '条' : 's'}` : '价格待确认'
+  return `${name} · ${tier.resolution.replace('k', 'K')} · ${tier.perRequest ? '按条' : '按秒'} · ${price}`
 }

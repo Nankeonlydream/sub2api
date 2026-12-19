@@ -949,7 +949,7 @@
               :aria-busy="loadingModels"
             >
               <option v-if="loadingModels && !selectableModelOptions.length" value="">正在读取可用模型...</option>
-              <option v-else-if="!selectableModelOptions.length" value="">请先创建 Key</option>
+              <option v-else-if="!selectableModelOptions.length" value="">{{ selectedApiKey ? '暂无可用模型' : '请先创建 Key' }}</option>
               <option v-for="model in selectableModelOptions" :key="model" :value="model">{{ modelOptionLabel(model) }}</option>
             </select>
             <small v-if="selectedMiniMaxTierHint" data-testid="minimax-tier-hint">{{ selectedMiniMaxTierHint }}</small>
@@ -1481,7 +1481,7 @@ import {
   miniMaxTierHint,
 } from '@/utils/miniMaxH3'
 import { orderImageFallbackModels } from '@/utils/imageFallbackModels'
-import { applySeedanceCatalog, isGrokRelayVideoModel, isMuseVideoModel, isSeedanceVideoModel, SEEDANCE_VIDEO_PRICE_FAMILY, seedanceFallbackModels, seedanceTierHint, seedanceVideoTier, snapSeedanceSeconds, sortSeedanceModels } from '@/utils/seedanceVideo'
+import { applySeedanceCatalog, isGrokRelayVideoModel, isMuseVideoModel, isSeedanceVideoModel, SEEDANCE_VIDEO_PRICE_FAMILY, seedanceFallbackModels, seedanceTierHint, seedanceVideoTier, snapSeedanceSeconds, sortSeedanceModels, zenVeoOptionLabel } from '@/utils/seedanceVideo'
 import {
   creatorHistory,
   type CreatorHistoryItem,
@@ -2799,7 +2799,11 @@ function groupMatchesCurrentCapability(group: Group) {
 function fallbackModels() {
   if (studioMode.value === 'video') {
     if (videoCapability.value === 'minimax') return miniMaxFallbackModels()
-    if (videoCapability.value === 'seedance') return seedanceFallbackModels()
+    if (videoCapability.value === 'seedance') {
+      // Never invent a legacy line if a ZenVeo account returns no supported models.
+      const prices = selectedGroup.value?.video_model_prices?.[SEEDANCE_VIDEO_PRICE_FAMILY] || {}
+      return Object.keys(prices).some(id => id.startsWith('zenveo-')) ? [] : seedanceFallbackModels()
+    }
     if (videoCapability.value === 'muse') return [MUSE_VIDEO_MODEL]
     return ['grok-imagine-video', 'grok-imagine-video-1.5']
   }
@@ -2857,6 +2861,15 @@ function modelOptionLabel(model: string) {
   const miniMaxTier = miniMaxH3Tier(model)
   if (miniMaxTier) return `${miniMaxTier.optionLabel || modelLabel(model)}${miniMaxOptionPriceLabel(model)}`
   const label = modelLabel(model)
+  if (videoCapability.value === 'seedance' && model.toLowerCase().startsWith('zenveo-')) {
+    const relay = seedanceVideoTier(model)
+    if (relay) {
+      const group = selectedGroup.value
+      const price = group?.video_model_prices?.[SEEDANCE_VIDEO_PRICE_FAMILY]?.[model.toLowerCase()]
+      const amount = price == null ? undefined : price * Math.max(0, group?.rate_multiplier ?? 1)
+      return zenVeoOptionLabel(relay, amount)
+    }
+  }
   const tier = isMuseVideoModel(model) ? seedanceVideoTier(model) : null
   if (!tier) return label
   const museLabel = `Muse 视频 · ${tier.resolution} · 按秒`
@@ -2922,7 +2935,9 @@ function filterModels(models: string[]) {
     // before per-second ones, each cheapest first, then catalog order.
     if (videoCapability.value === 'seedance') {
       return sortSeedanceModels(
-        clean.filter(model => isSeedanceVideoModel(model) && !isGrokRelayVideoModel(model) && relayPriced(model)),
+        clean.filter(model => isSeedanceVideoModel(model) && !isGrokRelayVideoModel(model) &&
+          (model.toLowerCase().startsWith('zenveo-')
+            ? prices?.[SEEDANCE_VIDEO_PRICE_FAMILY]?.[model.toLowerCase()] != null : relayPriced(model))),
         prices?.[SEEDANCE_VIDEO_PRICE_FAMILY],
       )
     }
@@ -6558,7 +6573,12 @@ async function restoreWorkSettings(work: CreatorHistoryItem) {
     await loadModels()
     if (sequence !== restoreSettingsSequence) return
     restoreSettingsScroll = captureSettingsScroll()
-    if (work.model) {
+    if (work.model && videoCapability.value === 'seedance' && work.type === 'video' &&
+        !modelOptions.value.includes(work.model) && (work.model.toLowerCase().startsWith('zenveo-') ||
+          modelOptions.value.some(id => id.startsWith('zenveo-')))) {
+      appStore.showWarning('原视频模型已不可用，请重新选择模型')
+      selectedModel.value = ''
+    } else if (work.model) {
       if (!modelOptions.value.includes(work.model)) modelOptions.value = [work.model, ...modelOptions.value]
       selectedModel.value = work.model
     }

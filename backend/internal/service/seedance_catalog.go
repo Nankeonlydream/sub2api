@@ -118,6 +118,10 @@ func (s *SettingService) syncSeedanceCatalog(ctx context.Context) error {
 	defer seedanceCatalogMu.Unlock()
 	// A failed read also waits a full interval before the next attempt.
 	seedanceCatalogSyncedAt.Store(time.Now().UnixNano())
+	zen, zenErr := s.GetZenVeoCatalog(ctx)
+	if zenErr == nil {
+		applyZenVeo(zen.Entries)
+	}
 	state, err := s.GetSeedanceCatalog(ctx)
 	if err != nil {
 		return err
@@ -127,7 +131,7 @@ func (s *SettingService) syncSeedanceCatalog(ctx context.Context) error {
 	} else {
 		applySeedanceCatalog(nil)
 	}
-	return nil
+	return zenErr
 }
 
 func emptySeedanceCatalogState() SeedanceCatalogState {
@@ -173,7 +177,11 @@ func seedanceCatalogError(index int, format string, args ...any) error {
 // NormalizeSeedanceCatalog validates and canonicalizes an administrator's
 // catalog. Model IDs are lowercased because lookups are case-insensitive.
 func NormalizeSeedanceCatalog(in []SeedanceCatalogEntry) ([]SeedanceCatalogEntry, error) {
-	if len(in) == 0 {
+	return normalizeSeedanceCatalog(in, false)
+}
+
+func normalizeSeedanceCatalog(in []SeedanceCatalogEntry, zen bool) ([]SeedanceCatalogEntry, error) {
+	if len(in) == 0 && !zen {
 		return nil, infraerrors.BadRequest("INVALID_SEEDANCE_CATALOG", "catalog must contain at least one model; reset it to restore the built-in catalog")
 	}
 	if len(in) > seedanceCatalogMaxEntries {
@@ -186,7 +194,10 @@ func NormalizeSeedanceCatalog(in []SeedanceCatalogEntry) ([]SeedanceCatalogEntry
 		if !validAPIKeyModelID(entry.Model) {
 			return nil, seedanceCatalogError(i, "model ID must contain 1 to 200 bytes without whitespace or control characters")
 		}
-		if isZenVeoVideoModelID(entry.Model) {
+		if zen && (!isZenVeoVideoModelID(entry.Model) || entry.Model == zenVeoModelPrefix || strings.ContainsAny(entry.Model, "*?")) {
+			return nil, seedanceCatalogError(i, "expected a fixed zenveo- model ID")
+		}
+		if !zen && isZenVeoVideoModelID(entry.Model) {
 			return nil, seedanceCatalogError(i, "the zenveo- prefix is reserved for the synced ZenVeo catalog")
 		}
 		if _, isH3 := lookupMiniMaxH3Tier(entry.Model); isH3 {
@@ -206,7 +217,12 @@ func NormalizeSeedanceCatalog(in []SeedanceCatalogEntry) ([]SeedanceCatalogEntry
 		}
 
 		resolution, ok := LookupVideoBillingResolution(entry.Resolution)
-		if !ok {
+		if zen {
+			resolution = strings.ToLower(strings.TrimSpace(entry.Resolution))
+			if !slices.Contains([]string{"480p", "720p", "768p", "1080p", "2k", "4k"}, resolution) {
+				return nil, seedanceCatalogError(i, "invalid ZenVeo resolution")
+			}
+		} else if !ok {
 			return nil, seedanceCatalogError(i, "resolution must be 480p, 720p or 1080p")
 		}
 		entry.Resolution = resolution
@@ -302,20 +318,6 @@ func (s *SettingService) ResetSeedanceCatalog(ctx context.Context) (SeedanceCata
 // served: while a custom model ID is unknown, group prices for it are dropped
 // whenever a group is read.
 func (s *SettingService) LoadSeedanceCatalog(ctx context.Context) error {
-	state, err := s.GetSeedanceCatalog(ctx)
-	if err != nil {
-		return err
-	}
-	seedanceCatalogMu.Lock()
-	defer seedanceCatalogMu.Unlock()
-	if state.Customized {
-		applySeedanceCatalog(state.Entries)
-	} else {
-		applySeedanceCatalog(nil)
-	}
-	// From here on, CurrentSeedanceCatalog re-reads the database every interval
-	// so catalogs saved on other nodes reach this one.
-	seedanceCatalogSyncedAt.Store(time.Now().UnixNano())
 	seedanceCatalogSource.Store(s)
-	return nil
+	return s.syncSeedanceCatalog(ctx)
 }

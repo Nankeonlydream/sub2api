@@ -1,11 +1,21 @@
 <template>
   <BaseDialog :show="show" :title="tc('title')" width="extra-wide" :z-index="70" @close="emit('close')">
     <div class="space-y-3" :data-testid="isMiniMax ? 'minimax-catalog-editor' : 'seedance-catalog-editor'">
-      <p class="text-xs text-gray-500 dark:text-gray-400">{{ tc('hint') }}</p>
+      <div v-if="!isMiniMax" class="flex gap-2">
+        <button v-for="line in (['zenveo', 'legacy'] as const)" :key="line" type="button"
+          class="btn btn-sm" :class="isZen === (line === 'zenveo') ? 'btn-primary' : 'btn-secondary'"
+          :disabled="busy" :aria-pressed="isZen === (line === 'zenveo')" :data-line="line"
+          @click="switchLine(line === 'zenveo')">{{ line === 'zenveo' ? 'ZenVeo' : tc('legacy') }}</button>
+      </div>
+      <p class="text-xs text-gray-500 dark:text-gray-400">{{ tc(isZen ? 'zenHint' : 'hint') }}</p>
       <div v-for="(row, index) in rows" :key="row.key" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="seedance-catalog-row">
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <label class="text-xs">{{ tc('model') }}
-            <input v-model="row.model" class="input mt-1 font-mono" data-field="model" />
+        <div class="grid grid-cols-1 gap-2" :class="isZen ? 'sm:grid-cols-2' : 'sm:grid-cols-3'">
+          <label v-if="isZen" class="text-xs">{{ tc('model') }}
+            <input v-model="row.upstream" class="input mt-1 font-mono" data-field="upstream" />
+          </label>
+          <label class="text-xs">{{ tc(isZen ? 'siteModel' : 'model') }}
+            <input v-model="row.model" class="input mt-1 font-mono" :readonly="isZen && row.saved"
+              :placeholder="isZen ? zenID(row) : ''" data-field="model" />
           </label>
           <label class="text-xs">{{ tc('name') }}
             <input v-model="row.name" class="input mt-1" maxlength="100" data-field="name" />
@@ -23,7 +33,7 @@
           <label class="text-xs">{{ tc('billing') }}
             <select v-model="row.perRequest" class="input mt-1">
               <option :value="false">{{ tc('perSecond') }}</option>
-              <option :value="true">{{ tc('perRequest') }}</option>
+              <option :value="true">{{ tc(isZen ? 'perClip' : 'perRequest') }}</option>
             </select>
           </label>
           <label class="text-xs">{{ tc('minSeconds') }}
@@ -48,6 +58,12 @@
           <label class="text-xs">{{ tc('referenceImages') }}
             <input v-model.number="row.maxReferenceImages" type="number" min="0" :max="isMiniMax ? 9 : 100" class="input mt-1 w-28" data-field="reference-images" />
           </label>
+          <label v-if="isZen" class="text-xs">{{ tc('videos') }}
+            <input v-model.number="row.videos" type="number" min="0" max="10" class="input mt-1 w-20" data-field="videos" />
+          </label>
+          <label v-if="isZen" class="text-xs">{{ tc('audios') }}
+            <input v-model.number="row.audios" type="number" min="0" max="10" class="input mt-1 w-20" data-field="audios" />
+          </label>
           <label v-if="isMiniMax" class="inline-flex items-center gap-1 text-xs">
             <input v-model="row.requiresReference" type="checkbox" data-field="requires-reference" />{{ tc('requiresReference') }}
           </label>
@@ -58,13 +74,13 @@
           </span>
         </div>
       </div>
-      <p v-if="!rows.length" class="text-xs text-amber-600">{{ tc('empty') }}</p>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="add" @click="rows.push(blankRow())">{{ tc('add') }}</button>
+      <p v-if="!busy && !rows.length && !failed" class="text-xs text-amber-600">{{ tc(isZen ? 'zenEmpty' : 'empty') }}</p>
+      <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || failed" data-action="add" @click="rows.push(blankRow())">{{ tc('add') }}</button>
     </div>
     <template #footer>
       <div class="flex justify-between gap-2">
-        <button type="button" class="btn btn-secondary" :disabled="busy" data-action="reset" @click="reset">{{ tc('reset') }}</button>
-        <button type="button" class="btn btn-primary" :disabled="busy || !rows.length" data-action="save" @click="save">
+        <button type="button" class="btn btn-secondary" :disabled="busy" v-if="!isZen" data-action="reset" @click="reset">{{ tc('reset') }}</button>
+        <button type="button" class="btn btn-primary" :disabled="busy || failed || (!isZen && !rows.length)" data-action="save" @click="save">
           {{ busy ? tc('saving') : tc('save') }}
         </button>
       </div>
@@ -73,11 +89,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { useAppStore } from '@/stores/app'
-import { getSeedanceCatalog, resetSeedanceCatalog, saveSeedanceCatalog } from '@/api/admin/seedanceCatalog'
+import { getZenVeoCatalog, saveZenVeoCatalog, type ZenVeoEntry, getSeedanceCatalog, resetSeedanceCatalog, saveSeedanceCatalog } from '@/api/admin/seedanceCatalog'
 import { getMiniMaxCatalog, resetMiniMaxCatalog, saveMiniMaxCatalog } from '@/api/admin/miniMaxCatalog'
 import {
   applyMiniMaxCatalog,
@@ -98,12 +114,13 @@ import {
 // Edits the catalog of relay model IDs (Seedance, or MiniMax-H3 with
 // family="minimax"). Saving replaces the whole list; the backend validates it
 // again.
-const props = defineProps<{ show: boolean; family?: 'seedance' | 'minimax' }>()
+const props = defineProps<{ show: boolean; preferZen?: boolean; family?: 'seedance' | 'minimax' }>()
 const emit = defineEmits<{ close: []; saved: [state: SeedanceCatalogState | MiniMaxCatalogState] }>()
 const { t, te } = useI18n()
 const appStore = useAppStore()
 const isMiniMax = props.family === 'minimax'
-type CatalogEntry = SeedanceCatalogEntry | MiniMaxCatalogEntry
+const isZen = ref(false)
+type CatalogEntry = SeedanceCatalogEntry | MiniMaxCatalogEntry | ZenVeoEntry
 type CatalogState = SeedanceCatalogState | MiniMaxCatalogState
 // Functions are resolved on call, so partial API mocks in tests stay valid.
 const api = isMiniMax
@@ -130,6 +147,10 @@ function tc(key: string, params?: Record<string, unknown>) {
 
 interface Row {
   key: number
+  upstream: string
+  saved: boolean
+  videos: number
+  audios: number
   model: string
   name: string
   note: string
@@ -147,18 +168,38 @@ interface Row {
 const DEFAULT_ASPECT_RATIOS = ['16:9', '9:16', '1:1']
 const aspectRatioOptions = SEEDANCE_CATALOG_ASPECT_RATIOS
 
-const resolutions: string[] = isMiniMax ? MINIMAX_H3_RESOLUTIONS : ['480p', '720p', '1080p'] satisfies SeedanceVideoTier['resolution'][]
+const resolutions = computed(() => isMiniMax ? MINIMAX_H3_RESOLUTIONS
+  : isZen.value ? ['480p', '720p', '768p', '1080p', '2k', '4k'] : ['480p', '720p', '1080p'])
 const rows = ref<Row[]>([])
 const busy = ref(false)
+const failed = ref(false)
+let initial = ''
+let revision = ''
 let nextKey = 0
+let request = 0
+
+function zenID(row: Row) {
+  return row.model.trim() || 'zenveo-' + row.upstream.trim().toLowerCase()
+}
+
+function switchLine(zen: boolean) {
+  if (isZen.value === zen) return
+  if (initial !== JSON.stringify(rows.value) && !window.confirm(tc('discard'))) return
+  isZen.value = zen
+  void load()
+}
 
 function blankRow(): Row {
-  return { key: nextKey++, model: '', name: '', note: '', resolution: isMiniMax ? '768p' : '720p', perRequest: false, minSeconds: 5, maxSeconds: 15, allowedText: '', maxReferenceImages: 9, requiresReference: false, aspectRatios: [...DEFAULT_ASPECT_RATIOS] }
+  return { key: nextKey++, upstream: '', saved: false, videos: 0, audios: 0, model: '', name: '', note: '', resolution: isMiniMax ? '768p' : '720p', perRequest: false, minSeconds: 5, maxSeconds: 15, allowedText: '', maxReferenceImages: 9, requiresReference: false, aspectRatios: [...DEFAULT_ASPECT_RATIOS] }
 }
 
 function rowFromEntry(entry: CatalogEntry): Row {
   return {
     key: nextKey++,
+    saved: true,
+    upstream: 'upstream_model' in entry ? entry.upstream_model : '',
+    videos: 'max_reference_videos' in entry ? entry.max_reference_videos : 0,
+    audios: 'max_reference_audios' in entry ? entry.max_reference_audios : 0,
     model: entry.model,
     name: entry.name,
     note: entry.note,
@@ -193,19 +234,35 @@ function messageOf(error: unknown): string {
 }
 
 async function load() {
+  const id = ++request
   busy.value = true
+  failed.value = false
+  rows.value = []
   try {
-    const state = await api.get()
-    rows.value = (state.customized && state.entries.length ? state.entries as CatalogEntry[] : api.builtin()).map(rowFromEntry)
+    if (isZen.value) {
+      const state = await getZenVeoCatalog()
+      if (id !== request) return
+      revision = state.revision
+      rows.value = state.entries.map(rowFromEntry)
+    } else {
+      const state = await api.get()
+      if (id !== request) return
+      rows.value = (state.customized && state.entries.length ? state.entries as CatalogEntry[] : api.builtin()).map(rowFromEntry)
+    }
   } catch (error) {
-    rows.value = api.builtin().map(rowFromEntry)
+    if (id !== request) return
+    failed.value = true
     appStore.showError(messageOf(error) || tc('loadFailed'))
   } finally {
-    busy.value = false
+    if (id === request) {
+      initial = JSON.stringify(rows.value)
+      busy.value = false
+    }
   }
 }
 
 async function save() {
+  if (isZen.value && !rows.value.length && !window.confirm(tc('clearZen'))) return
   const entries: CatalogEntry[] = []
   for (const [index, row] of rows.value.entries()) {
     const allowed = row.allowedText.trim() ? parseAllowed(row.allowedText) : []
@@ -218,9 +275,14 @@ async function save() {
       return
     }
     // Keep the editor's option order; the first ratio is Creator Studio's fallback.
-    const ratios = aspectRatioOptions.filter(ratio => row.aspectRatios.includes(ratio))
+    const ratios = isZen.value ? [...row.aspectRatios] : aspectRatioOptions.filter(ratio => row.aspectRatios.includes(ratio))
     entries.push({
-      model: row.model.trim(),
+      model: isZen.value ? zenID(row) : row.model.trim(),
+      ...(isZen.value ? {
+        upstream_model: row.upstream.trim(),
+        max_reference_videos: Number(row.videos),
+        max_reference_audios: Number(row.audios),
+      } : {}),
       name: row.name.trim(),
       note: row.note.trim(),
       resolution: row.resolution as SeedanceVideoTier['resolution'],
@@ -230,12 +292,14 @@ async function save() {
       per_request: row.perRequest,
       max_reference_images: Number(row.maxReferenceImages) || 0,
       ...(isMiniMax ? { requires_reference: row.requiresReference } : {}),
-      ...(ratios.join() !== DEFAULT_ASPECT_RATIOS.join() ? { aspect_ratios: ratios } : {}),
+      ...(isZen.value || ratios.join() !== DEFAULT_ASPECT_RATIOS.join() ? { aspect_ratios: ratios } : {}),
     })
   }
   busy.value = true
   try {
-    const state = await api.save(entries)
+    const state = isZen.value
+      ? await saveZenVeoCatalog({ entries: entries as ZenVeoEntry[], revision })
+      : await api.save(entries)
     api.apply(state)
     appStore.showSuccess(tc('saved'))
     emit('saved', state)
@@ -263,5 +327,9 @@ async function reset() {
   }
 }
 
-watch(() => props.show, show => { if (show) void load() })
+watch(() => props.show, show => {
+  if (!show) { request++; return }
+  isZen.value = !isMiniMax && !!props.preferZen
+  void load()
+}, { immediate: true })
 </script>

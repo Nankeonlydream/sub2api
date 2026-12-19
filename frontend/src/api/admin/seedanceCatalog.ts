@@ -15,3 +15,24 @@ export async function resetSeedanceCatalog(): Promise<SeedanceCatalogState> {
   const { data } = await apiClient.delete<SeedanceCatalogState>('/admin/settings/seedance-catalog')
   return data
 }
+
+export interface ZenVeoEntry extends SeedanceCatalogEntry {
+  upstream_model: string
+  max_reference_videos: number
+  max_reference_audios: number
+}
+
+interface ZenVeoCatalog {
+  revision: string
+  entries: ZenVeoEntry[]
+}
+
+const zenVeoPath = '/admin/settings/seedance-catalog/zenveo'
+
+export async function getZenVeoCatalog(): Promise<ZenVeoCatalog> {
+  return (await apiClient.get<ZenVeoCatalog>(zenVeoPath)).data
+}
+
+export async function saveZenVeoCatalog(catalog: ZenVeoCatalog): Promise<SeedanceCatalogState> {
+  return (await apiClient.put<SeedanceCatalogState>(zenVeoPath, catalog)).data
+}
