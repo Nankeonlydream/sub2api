@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -161,6 +162,9 @@ var zenVeoVideoRelay = openAIVideosRelay{
 	TaskPrefix: "seedance-video:", AccountRequirementErrMsg: "ZenVeo video requires a DeepSeek API key account with the ZenVeo base URL",
 	PrepareCreate: prepareZenVeoVideoCreate, UploadImages: (*OpenAIGatewayService).uploadZenVeoDataImages,
 	DirectContent: true, RequireStatusID: true,
+	StreamRedirect: func(ctx context.Context, c *gin.Context, location string) (bool, error) {
+		return streamZenVeoContent(ctx, c, location, zenVeoMediaClient)
+	},
 	Completed: func(body []byte) bool { return zenVeoVideoState(body) == "complete" },
 	State:     zenVeoVideoState, RewriteClient: rewriteZenVeoVideoBody,
 }

@@ -353,7 +353,7 @@ func (s *OpenAIGatewayService) ResolveGrokMediaVideoRequestAccount(
 	userID, apiKeyID int64,
 ) (int64, error) {
 	if s != nil {
-		if repo, ok := s.usageBillingRepo.(RelayVideoSettlementRepository); ok {
+		if repo, ok := s.relayVideoRepo(); ok {
 			task, err := repo.LoadRelayVideoSettlement(ctx, requestID, apiKeyID)
 			if err != nil {
 				return 0, err
@@ -536,7 +536,7 @@ func (s *OpenAIGatewayService) LoadGrokVideoPendingBilling(
 	if key == "" {
 		return nil, fmt.Errorf("grok video pending billing key is invalid")
 	}
-	if repo, ok := s.usageBillingRepo.(RelayVideoSettlementRepository); ok {
+	if repo, ok := s.relayVideoRepo(); ok {
 		task, err := repo.LoadRelayVideoSettlement(ctx, requestID, apiKeyID)
 		if err != nil {
 			return nil, err

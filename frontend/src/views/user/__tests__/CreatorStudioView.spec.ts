@@ -5050,6 +5050,12 @@ describe('CreatorStudioView', () => {
     expect(wrapper.get('.result-drawing-media small').text()).toBe(`生成中 ${estimatedProgress}%`)
     expect(wrapper.get('.result-drawing-media .slot-progress i').attributes('style')).toContain(`width: ${estimatedProgress}%`)
 
+    await vi.advanceTimersByTimeAsync(72_000)
+    await flushPromises()
+    expect(wrapper.get('.result-drawing-media small').text()).toContain('正在等待完成')
+    expect(wrapper.get('.result-drawing-media .slot-progress').classes()).toContain('indeterminate')
+    expect(createVideo).toHaveBeenCalledTimes(1)
+
     getVideoStatus.mockResolvedValue({ id: 'video-task-1', status: 'completed' })
     await vi.advanceTimersByTimeAsync(4_000)
     await flushPromises()

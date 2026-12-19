@@ -1520,7 +1520,7 @@ const VIDEO_STATUS_MAX_CONSECUTIVE_FAILURES = 5
 // A finished video is charged once, when the upstream completes, so a broken
 // download is retried against the same task and never needs a new submission.
 const VIDEO_CONTENT_RETRY_DELAYS_MS = [3000, 8000] as const
-const VIDEO_CONTENT_DOWNLOAD_FAILED_MESSAGE = '视频已生成，但下载时连接中断。点击“重新加载视频”即可继续获取，不会重复扣费，无需重新生成。'
+const VIDEO_CONTENT_DOWNLOAD_FAILED_MESSAGE = '视频已生成，可能已按生成结果计费，但文件未加载成功。点击“重新加载视频”只会获取原视频，不会重复扣费。'
 
 class VideoContentDownloadError extends Error {}
 // The task could not be read for a while (gateway or relay briefly down); the
@@ -2109,6 +2109,7 @@ interface GenerationTask {
   mode: StudioMode
   prompt: string
   phase: GenerationPhase
+  waitingForVideoCompletion?: boolean
   hasExactProgress: boolean
   percent: number
   progress: string
@@ -5344,6 +5345,8 @@ async function generateVideoWork(work: CreatorHistoryItem, input: VideoGeneratio
       } catch (error) {
         // A create rejected because the provider could not read the image
         // created no task, so it is sent again like a temporary outage.
+        // ZenVeo may have accepted the POST before a gateway timeout.
+        if (input.model.toLowerCase().startsWith('zenveo-')) throw error
         const retryable = isRetryableGrokTransientError(error) || PROVIDER_IMAGE_FETCH_FAILURE.test(errorMessage(error, ''))
         if (!retryable || attempt >= VIDEO_SUBMISSION_RETRY_DELAYS_MS.length) throw error
         const retryNumber = attempt + 1
@@ -5546,6 +5549,7 @@ async function waitForVideo(apiKey: string, requestId: string, shotIndex: number
     if (['completed', 'succeeded', 'success', 'done'].includes(normalized) || status.url) {
       task.phase = 'generating'
       task.hasExactProgress = true
+      task.waitingForVideoCompletion = false
       updateProgress(Math.round((shotIndex + 1) / shotCount * 100))
       task.progress = shotCount > 1 ? `镜头 ${shotIndex + 1} 已完成，正在加载视频` : '视频已生成，正在加载结果'
       return downloadFinishedVideo(apiKey, requestId, task)
@@ -5577,6 +5581,11 @@ async function waitForVideo(apiKey: string, requestId: string, shotIndex: number
         ))
         updateProgress(Math.round((shotIndex + estimatedShotProgress / 100) / shotCount * 100))
       }
+    }
+    task.waitingForVideoCompletion = isGenerating && task.percent >= 95
+    if (task.waitingForVideoCompletion) {
+      task.progress = '视频仍在生成，正在等待上游确认完成'
+      continue
     }
     task.progress = shotCount > 1
       ? isGenerating
@@ -6976,6 +6985,7 @@ const shotProgress = computed(() => {
     else if (/重试/.test(shot.progress)) progress.set(index, { label: shot.progress.replace(/^镜头 \d+ /, '') })
     else if (shot.phase === 'submitting') progress.set(index, { label: '正在提交任务' })
     else if (shot.percent >= 100) progress.set(index, { label: '已生成，正在加载视频', percent: 100 })
+    else if (shot.waitingForVideoCompletion) progress.set(index, { label: '视频仍在生成，正在等待完成' })
     else if (!shot.hasExactProgress) progress.set(index, { label: '已提交，正在排队' })
     else progress.set(index, { label: `生成中 ${shot.percent}%`, percent: shot.percent })
   }

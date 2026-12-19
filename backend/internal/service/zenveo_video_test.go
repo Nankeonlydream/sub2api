@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -160,4 +161,69 @@ func TestZenVeoStatusContentAndSettlement(t *testing.T) {
 	require.Equal(t, 206, w.Code)
 	require.Equal(t, "test", w.Body.String())
 	require.False(t, result.VideoContentDelivered)
+}
+
+func TestZenVeoContentProxiesSignedVideoOnly(t *testing.T) {
+	const location = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/video?sig=private"
+	for _, tc := range []struct {
+		name, location, kind, header string
+		status                       int
+		wantError                    bool
+	}{
+		{"complete", location, "video/mp4", "", 200, false},
+		{"range", location, "video/mp4", "bytes=0-3", 206, false},
+		{"unexpected partial", location, "video/mp4", "", 206, true},
+		{"expired", location, "text/html", "", 403, true},
+		{"second redirect", location, "video/mp4", "", 302, true},
+		{"invalid body", location, "application/json", "", 200, true},
+		{"untrusted", "https://example.com/file", "video/mp4", "", 0, true},
+		{"private", "https://127.0.0.1/file", "video/mp4", "", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse("")}
+			up.response.StatusCode = 307
+			up.response.Header.Set("Location", tc.location)
+			svc := OpenAIGatewayService{httpUpstream: up}
+			relay := zenVeoVideoRelay
+			client := NewVideoTaskMediaClient()
+			calls := 0
+			client.Transport = videoMediaRoundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, location, r.URL.String())
+				require.Equal(t, tc.header, r.Header.Get("Range"))
+				for _, h := range []string{"Cookie", "Authorization", "X-Sub2API-Creator"} {
+					require.Empty(t, r.Header.Get(h))
+				}
+				resp := grokMediaContentStatusResponse("data")
+				resp.StatusCode = tc.status
+				resp.ContentLength = 4
+				resp.Header.Set("Content-Type", tc.kind)
+				if tc.status == 302 {
+					resp.Header.Set("Location", "https://elsewhere.example")
+				}
+				if tc.status == 206 {
+					resp.Header.Set("Content-Range", "bytes 0-3/8")
+				}
+				return resp, nil
+			})
+			relay.StreamRedirect = func(ctx context.Context, c *gin.Context, loc string) (bool, error) {
+				return streamZenVeoContent(ctx, c, loc, client)
+			}
+			c, w := grokMediaContentTestContext(http.MethodGet, "/v1/videos/vid_123/content", map[string]string{"Range": tc.header, "Authorization": "Bearer client", "X-Sub2API-Creator": "video", "Cookie": "client"})
+			res, err := svc.forwardOpenAIVideosRelay(context.Background(), c, relay, zenTestAccount(), SeedanceVideoEndpointContent, "seedance-video:vid_123", nil)
+			require.Equal(t, tc.status != 0, calls == 1)
+			require.Empty(t, w.Header().Get("Location"))
+			require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+			if tc.wantError {
+				require.Error(t, err)
+				require.NotContains(t, err.Error(), "sig=")
+				require.Nil(t, res)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.status, w.Code)
+			require.Equal(t, "data", w.Body.String())
+			require.Equal(t, tc.status == 200, res.VideoContentDelivered)
+		})
+	}
 }

@@ -538,7 +538,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		forwardCtx := requestCtx
 		durableRelayCreate := (endpoint == service.MiniMaxH3EndpointCreate || endpoint == service.SeedanceVideoEndpointCreate) &&
-			h.gatewayService.HasRelayVideoSettlementStore()
+			h.gatewayService.UsesRelayVideoSettlement(requestModel)
 		if durableRelayCreate {
 			prefix := "seedance-video:"
 			if endpoint == service.MiniMaxH3EndpointCreate {

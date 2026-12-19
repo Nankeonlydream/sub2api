@@ -239,8 +239,9 @@ type openAIVideosRelay struct {
 	UploadDataImages, ContentFromStatus bool
 	// Providers with a different upload envelope can supply their own uploader
 	// and use the authenticated content endpoint directly (including Range).
-	UploadImages  func(*OpenAIGatewayService, context.Context, *Account, string, string, []byte) ([]byte, error)
-	DirectContent bool
+	UploadImages   func(*OpenAIGatewayService, context.Context, *Account, string, string, []byte) ([]byte, error)
+	DirectContent  bool
+	StreamRedirect func(context.Context, *gin.Context, string) (bool, error)
 	// Path under /v1 (default /videos). Completed reports a billable finished
 	// task (default miniMaxH3StatusCompleted); State classifies status bodies
 	// for the settlement worker; RewriteClient edits JSON sent to clients.
@@ -614,7 +615,7 @@ func relayAccountProxy(account *Account) string {
 }
 
 // downloadRelayVideo streams a finished relay video, passing redirects to the
-// client instead of following them. token is set only for the relay's own
+// client unless a provider has a dedicated, credential-free media reader. token is set only for the relay's own
 // /content route; public output URLs never receive the key or header overrides.
 func (s *OpenAIGatewayService) downloadRelayVideo(ctx context.Context, c *gin.Context, relay openAIVideosRelay, account *Account, videoURL, token string, result *OpenAIForwardResult) (*OpenAIForwardResult, error) {
 	req, err := http.NewRequestWithContext(WithHTTPUpstreamRedirectsDisabled(ctx), http.MethodGet, videoURL, nil)
@@ -645,6 +646,14 @@ func (s *OpenAIGatewayService) downloadRelayVideo(ctx context.Context, c *gin.Co
 		result.VideoContentDelivered = resp.StatusCode == http.StatusOK
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		location := resp.Header.Get("Location")
+		if relay.StreamRedirect != nil {
+			delivered, err := relay.StreamRedirect(ctx, c, location)
+			if err != nil {
+				return nil, err
+			}
+			result.VideoCount, result.VideoContentDelivered = 1, delivered
+			return result, nil
+		}
 		if !validMiniMaxH3OutputURL(location) {
 			return nil, fmt.Errorf("%s content response has an invalid output URL", relay.Name)
 		}
