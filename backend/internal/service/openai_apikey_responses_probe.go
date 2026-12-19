@@ -77,7 +77,7 @@ func openaiResponsesProbePayload(modelID string) []byte {
 //
 // 工具能力探测必须用上游真实存在的模型——用占位模型(DefaultTestModel)打第三方
 // 上游只会拿到 400 model-not-found,无从判定工具能力。优先取账号 model_mapping
-// 的上游模型(值),其中优先通用 GPT 文本模型,同类按字典序取首个具体(非通配符)
+// 的上游模型(值),其中优先工具调用依赖 Responses 的型号，再选通用 GPT 文本模型。同类取具体(非通配符)
 // 模型以保证可复现;无映射时回退
 // DefaultTestModel(适配 OpenAI 官方 APIKey 账号)。
 func selectResponsesProbeModel(account *Account) string {
@@ -94,6 +94,14 @@ func selectResponsesProbeModel(account *Account) string {
 		return openai.DefaultTestModel
 	}
 	sort.Strings(candidates)
+	// Probe a model that actually needs Responses for tools. A legacy model
+	// may have been retired even though the same endpoint still serves Astra.
+	// Keep a single request and use only an explicitly mapped upstream ID.
+	for i := len(candidates) - 1; i >= 0; i-- {
+		if openai.RequiresResponsesForToolCalls(candidates[i]) {
+			return candidates[i]
+		}
+	}
 	// Prefer a general text model over auxiliary entries such as
 	// codex-auto-review or image-only models, which cannot prove tool support.
 	for _, candidate := range candidates {
@@ -246,7 +254,8 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 	// 标记一旦写成 false 就会一直粘住（只有下次账号创建/更新才重探），网关会静默
 	// 改走 /v1/chat/completions —— 对 Codex 客户端意味着 prompt 缓存前缀被打散。
 	// 宁可不写，让请求继续走既有的 Responses 路径。
-	if !responsesProbeVerdictIsConclusive(resp.StatusCode, bodyBytes) {
+	if !responsesProbeVerdictIsConclusive(resp.StatusCode, bodyBytes) ||
+		ambiguousResponsesProbe404(account, probeModel, resp.StatusCode, bodyBytes) {
 		logger.LegacyPrintf("service.openai_probe",
 			"probe_inconclusive_keep_unknown: account_id=%d base_url=%s probe_model=%s status=%d response_status=%s reason=%s",
 			accountID, normalizedBaseURL, probeModel, resp.StatusCode,
@@ -282,6 +291,26 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 		"probe_done: account_id=%d base_url=%s probe_model=%s status=%d supported=%v",
 		accountID, normalizedBaseURL, probeModel, resp.StatusCode, supported,
 	)
+}
+
+// A generic 404 from one model must not erase a known working route for
+// other mapped models. Explicit endpoint errors remain authoritative.
+func ambiguousResponsesProbe404(account *Account, probeModel string, status int, body []byte) bool {
+	if status != http.StatusNotFound || openai_compat.ResolveResponsesSupport(account.Extra) != openai_compat.ResponsesSupportYes {
+		return false
+	}
+	message := strings.ToLower(strings.TrimSpace(string(body)))
+	if message == "404 page not found" || strings.Contains(message, "/responses") ||
+		strings.Contains(message, "endpoint_not_found") || strings.Contains(message, "route_not_found") {
+		return false
+	}
+	for _, mapped := range account.GetModelMapping() {
+		mapped = strings.TrimSpace(mapped)
+		if mapped != probeModel && !strings.Contains(mapped, "*") && openai.RequiresResponsesForToolCalls(mapped) {
+			return true
+		}
+	}
+	return false
 }
 
 // responsesProbeVerdictIsConclusive 判断本次探测响应是否足以对「上游是否支持带工具的
@@ -371,7 +400,10 @@ func isResponsesProbeModelUnavailable(status int, body []byte) bool {
 			return true
 		}
 	}
-	return isExplicitOpenAIModelAvailabilityMessage(extractUpstreamErrorMessage(body))
+	message := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(body)))
+	return isExplicitOpenAIModelAvailabilityMessage(message) ||
+		isOpenAICompatibleModelNotFoundBody(body) ||
+		(strings.HasPrefix(message, "model ") && strings.Contains(message, " is not supported by any configured account in this group"))
 }
 
 // responsesProbeBodyHasFunctionCall 判断非流式 Responses 响应体的 output 数组里
