@@ -42,6 +42,7 @@ func MiniMaxH3TaskKey(id string) string { return "minimax-h3:" + strings.TrimSpa
 // miniMaxH3Tier is one relay (Zhongheng) H3 model ID. The ID fixes the
 // resolution and the sold lengths; each ID has its own group price.
 type miniMaxH3Tier struct {
+	ZenEntry               *zenVeoVideoEntry
 	Resolution             string
 	MinSeconds, MaxSeconds int
 	AllowedSeconds         []int
@@ -103,7 +104,7 @@ func miniMaxH3IntegerField(value gjson.Result) (int, bool) {
 func namedVideoTierSeconds(body []byte, model string, minSeconds, maxSeconds int) (int, error) {
 	duration := 0
 	fields := []string{"seconds", "duration"}
-	zenVeo := isZenVeoVideoModelID(model)
+	zenVeo := isZenVeoVideoModelID(model) || isZenH3(model)
 	if zenVeo {
 		fields = append(fields, "duration_seconds", "durationSeconds", "video_duration")
 	}
@@ -168,6 +169,20 @@ func ParseMiniMaxH3Request(body []byte) (GrokMediaRequestInfo, error) {
 		return info, fmt.Errorf("MiniMax-H3 supports one video per request")
 	}
 	info.Resolution, info.DurationSeconds, info.Prompt = tier.Resolution, duration, prompt.String()
+	if tier.ZenEntry != nil {
+		if r := gjson.GetBytes(body, "resolution"); r.Exists() && !strings.EqualFold(r.String(), tier.Resolution) && !strings.EqualFold(r.String(), tier.ZenEntry.Resolution) {
+			return info, fmt.Errorf("%s only outputs %s", info.Model, tier.Resolution)
+		}
+		fields, err := parseZenVeoVideoFields(body, *tier.ZenEntry)
+		if err != nil {
+			return info, err
+		}
+		if tier.RequiresReference && len(fields.images) == 0 {
+			return info, fmt.Errorf("%s requires at least one reference image", info.Model)
+		}
+		info.AspectRatio, info.InputImageURLs = fields.ratio, fields.images
+		return info, nil
+	}
 	info.AspectRatio = miniMaxH3Ratio(body)
 	for _, path := range []string{"images", "start_frame", "end_frame"} {
 		// gjson wraps a single string (start_frame/end_frame) in a one-item array.
@@ -212,7 +227,7 @@ func QuoteMiniMaxH3Model(prices map[string]map[string]float64, model string, sec
 	if !tier.PerRequest {
 		total *= float64(seconds)
 	}
-	if price < 0 || math.IsNaN(price) || math.IsInf(total, 0) {
+	if price < 0 || (price == 0 && tier.ZenEntry != nil) || math.IsNaN(price) || math.IsInf(total, 0) {
 		return 0, fmt.Errorf("invalid MiniMax-H3 group video price")
 	}
 	return total, nil
@@ -281,7 +296,7 @@ var miniMaxH3Relay = openAIVideosRelay{
 		result.VideoResolution, result.VideoDurationSeconds = info.Resolution, info.DurationSeconds
 		return prepareMiniMaxH3CreateBody(body, info, result.UpstreamModel)
 	},
-	// MiniMax-H3 is sold through Zhongheng only.
+	// Legacy Zhongheng accounts.
 	UploadDataImages: true, ContentFromStatus: true,
 }
 
@@ -320,7 +335,7 @@ func validMiniMaxH3OutputURL(raw string) bool {
 // billed resolution and seconds. Zhongheng takes duration/resolution/ratio and
 // calls 1440p "2k".
 func prepareMiniMaxH3CreateBody(body []byte, info GrokMediaRequestInfo, upstreamModel string) ([]byte, error) {
-	if isZenVeoVideoModelID(info.Model) || !IsMiniMaxH3Model(upstreamModel) {
+	if isZenH3(info.Model) || isZenVeoVideoModelID(info.Model) || !IsMiniMaxH3Model(upstreamModel) {
 		return nil, fmt.Errorf("this video relay only supports MiniMax-H3 models")
 	}
 	if !strings.EqualFold(strings.TrimSpace(upstreamModel), info.Model) {
@@ -437,7 +452,7 @@ func isRelayRelativeContentURL(raw string) bool {
 }
 
 func (s *OpenAIGatewayService) ForwardMiniMaxH3(ctx context.Context, c *gin.Context, account *Account, endpoint GrokMediaEndpoint, taskID string, body []byte) (*OpenAIForwardResult, error) {
-	return s.forwardOpenAIVideosRelay(ctx, c, miniMaxH3Relay, account, endpoint, taskID, body)
+	return s.forwardOpenAIVideosRelay(ctx, c, miniMaxRelayForAccount(account), account, endpoint, taskID, body)
 }
 
 func (s *OpenAIGatewayService) forwardOpenAIVideosRelay(ctx context.Context, c *gin.Context, relay openAIVideosRelay, account *Account, endpoint GrokMediaEndpoint, taskID string, body []byte) (*OpenAIForwardResult, error) {

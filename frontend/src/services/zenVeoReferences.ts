@@ -33,7 +33,7 @@ export function referenceKind(file: Blob): ReferenceKind {
   return 'image'
 }
 
-export function zenLimits(tier: SeedanceVideoTier) {
+export function zenLimits(tier: Pick<SeedanceVideoTier, 'maxReferenceImages' | 'maxReferenceVideos' | 'maxReferenceAudios'>) {
   return { image: tier.maxReferenceImages, video: tier.maxReferenceVideos || 0, audio: tier.maxReferenceAudios || 0 }
 }
 

@@ -4,6 +4,7 @@ import {
   MINIMAX_H3_ASPECT_RATIOS,
   MINIMAX_H3_MAX_REFERENCE_IMAGES,
   miniMaxH3Tier,
+  isZenH3,
   type MiniMaxCatalogState,
   type MiniMaxH3Tier,
 } from '@/utils/miniMaxH3'
@@ -630,11 +631,12 @@ export async function createCreatorVideo(
   const videos = input.referenceVideoDataUrls?.length || 0
   const audios = input.referenceAudioDataUrls?.length || 0
   if (videos || audios) {
-    if (!seedanceTier || !input.model.toLowerCase().startsWith('zenveo-') || input.imageDataUrl) {
+    const mediaTier = isZenH3(input.model) ? h3Tier : input.model.toLowerCase().startsWith('zenveo-') ? seedanceTier : null
+    if (!mediaTier || input.imageDataUrl) {
       throw new Error('当前生成方式不支持参考视频或音频')
     }
-    if (videos > (seedanceTier.maxReferenceVideos || 0)) throw new Error('参考视频数量超出当前模型上限')
-    if (audios > (seedanceTier.maxReferenceAudios || 0)) throw new Error('参考音频数量超出当前模型上限')
+    if (videos > (mediaTier.maxReferenceVideos || 0)) throw new Error('参考视频数量超出当前模型上限')
+    if (audios > (mediaTier.maxReferenceAudios || 0)) throw new Error('参考音频数量超出当前模型上限')
   }
   const relayTier = h3Tier || seedanceTier
   const relayProvider = h3Tier ? 'MiniMax H3' : isMuseVideoModel(input.model) ? 'Muse' : isGrokRelayVideoModel(input.model) ? 'Grok' : 'Seedance'

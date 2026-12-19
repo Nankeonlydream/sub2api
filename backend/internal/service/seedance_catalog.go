@@ -197,6 +197,9 @@ func normalizeSeedanceCatalog(in []SeedanceCatalogEntry, zen bool) ([]SeedanceCa
 		if zen && (!isZenVeoVideoModelID(entry.Model) || entry.Model == zenVeoModelPrefix || strings.ContainsAny(entry.Model, "*?")) {
 			return nil, seedanceCatalogError(i, "expected a fixed zenveo- model ID")
 		}
+		if isZenH3(entry.Model) {
+			return nil, seedanceCatalogError(i, "model ID reserved for MiniMax H3")
+		}
 		if !zen && isZenVeoVideoModelID(entry.Model) {
 			return nil, seedanceCatalogError(i, "the zenveo- prefix is reserved for the synced ZenVeo catalog")
 		}

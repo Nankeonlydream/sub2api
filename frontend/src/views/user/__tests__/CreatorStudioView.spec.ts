@@ -5332,16 +5332,26 @@ describe('CreatorStudioView', () => {
     await flushPromises()
 
     expect(wrapper.findAll('#creator-group option').map(option => option.text())).toEqual(['Muse'])
-    expect(wrapper.findAll('#creator-model option').map(option => option.text())).toEqual(['Muse 视频 · 720p · 按秒 · 0.10/秒'])
+    expect(wrapper.findAll('#creator-model option').map(option => option.text())).toEqual(['Muse 视频 · 720p · 按秒 · 0.10元/s'])
 
-    const method = wrapper.get<HTMLSelectElement>('#video-generation-method')
-    const options = method.findAll('option').map(option => ({ text: option.text(), disabled: (option.element as HTMLOptionElement).disabled }))
-    expect(options.find(option => option.text.startsWith('首帧图生视频'))?.disabled).toBe(false)
-    expect(options.find(option => option.text.startsWith('参考图生视频'))?.disabled).toBe(true)
+    expect(wrapper.find('select#video-generation-method').exists()).toBe(false)
+    expect(wrapper.get('.automatic-video-method').text()).toBe('文生视频')
+    expect(wrapper.get('.reference-field').text()).toContain('最多 1 张图片作为首帧')
+    const input = wrapper.get<HTMLInputElement>('input[type="file"]')
+    expect(input.attributes('accept')).not.toContain('video/')
+    expect(input.attributes('accept')).not.toContain('audio/')
+    Object.defineProperty(input.element, 'files', { value: [new File(['pic'], 'pic.png', { type: 'image/png' })] })
+    await input.trigger('change')
+    await vi.waitFor(() => expect(wrapper.get('.automatic-video-method').text()).toBe('首帧图生视频'))
+    await wrapper.get('#creator-prompt').setValue('云雾缭绕')
+    await wrapper.get('.generate-button').trigger('click')
+    await vi.waitFor(() => expect(createVideo).toHaveBeenCalledWith(museKey.key, expect.objectContaining({
+      model: 'muse-video', imageDataUrl: expect.stringContaining('data:image/png;'),
+    })))
     wrapper.unmount()
   })
 
-  it('moves reference mode to first-frame mode when switching to the Muse tab', async () => {
+  it('switches to optional first frame when opening Muse without a file', async () => {
     const museGroup = { ...group, id: 7709, name: 'Muse', description: '', platform: 'grok', video_model_prices: { seedance: { 'muse-video': 0.3 } } } as Group
     const museKey = { ...createdKey, id: 39, key: 'sk-muse', group_id: museGroup.id, group: museGroup } as ApiKey
     listGroups.mockResolvedValue([group, museGroup])
@@ -5359,8 +5369,8 @@ describe('CreatorStudioView', () => {
 
     expect(wrapper.find('.model-compatibility-error').exists()).toBe(false)
     expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe('muse-video')
-    expect(wrapper.get<HTMLSelectElement>('#video-generation-method').element.value).toBe('image')
-    expect(wrapper.get('.reference-field').text()).toContain('必选，仅 1 张，作为视频首帧')
+    expect(wrapper.get('.automatic-video-method').text()).toBe('文生视频')
+    expect(wrapper.get('.reference-field').text()).toContain('最多 1 张图片作为首帧')
     wrapper.unmount()
   })
 
@@ -5453,7 +5463,36 @@ describe('CreatorStudioView', () => {
     }
   })
 
-  it('previews, limits and submits mixed ZenVeo references per model', async () => {
+  it('shows H3 ZenVeo limits and switches between text and mixed references', async () => {
+    const model = 'minimax-h3-zen-h3-2k'
+    getMiniMaxCatalog.mockResolvedValue({ customized: true, entries: [
+      { model, name: 'MiniMax H3', note: '', resolution: '1440p', min_seconds: 5, max_seconds: 15, per_request: false,
+        max_reference_images: 9, max_reference_videos: 3, max_reference_audios: 3, requires_reference: false },
+    ] })
+    const { applyMiniMaxCatalog } = await import('@/utils/miniMaxH3')
+    onTestFinished(() => applyMiniMaxCatalog(null))
+    mockH3Quotes({ [model]: ['1440p', 0.26, 5, false] })
+    const wrapper = await openMiniMax({ [model]: 0.26 }, [model])
+    expect(wrapper.get('#creator-model option').text()).toBe('MiniMax H3 · 2K · 按秒 · 0.26元/s')
+    expect(wrapper.get('.automatic-video-method').text()).toBe('文生视频')
+    expect(wrapper.get('.video-params-duration').findAll('.field-block')).toHaveLength(2)
+    const input = wrapper.get<HTMLInputElement>('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['clip'], 'clip.mp4', { type: 'video/mp4' }),
+      new File(['sound'], 'sound.mp3', { type: 'audio/mpeg' })] })
+    await input.trigger('change')
+    await vi.waitFor(() => expect(wrapper.findAll('.reference-item')).toHaveLength(2))
+    expect(wrapper.get('.automatic-video-method').text()).toBe('参考素材生视频')
+    expect(wrapper.get('.reference-video-frame video').attributes('aria-label')).toBe('clip.mp4')
+    await wrapper.get('#creator-prompt').setValue('海浪')
+    await wrapper.get('.generate-button').trigger('click')
+    await vi.waitFor(() => expect(createVideo).toHaveBeenCalledWith('sk-h3', expect.objectContaining({
+      model, referenceVideoDataUrls: [expect.stringContaining('data:video/mp4;')],
+      referenceAudioDataUrls: [expect.stringContaining('data:audio/mpeg;')],
+    })))
+    wrapper.unmount()
+  })
+
+  async function openZenVideo() {
     const clip = 'zenveo-dola2.0'
     const second = 'zenveo-ttseadanco2.5-720'
     const sdGroup = { ...group, id: 7800, name: 'Seedance', description: '', platform: 'deepseek', rate_multiplier: 2,
@@ -5476,7 +5515,31 @@ describe('CreatorStudioView', () => {
     await wrapper.findAll('.video-capability-switch button')[0].trigger('click')
     await flushPromises()
 
-    await wrapper.get('#video-generation-method').setValue('reference')
+    return { wrapper, sdKey, clip, second }
+  }
+
+  it('pairs ZenVeo parameters with the editable duration above optional references', async () => {
+    const { wrapper } = await openZenVideo()
+    const row = wrapper.get('.video-params-duration')
+    expect(row.findAll('.field-block > label').map(label => label.text())).toEqual(['视频参数', '视频时长'])
+    expect(row.find('#video-params').exists()).toBe(true)
+    expect(wrapper.findAll('#creator-video-duration')).toHaveLength(1)
+    const seconds = row.get<HTMLInputElement>('#creator-video-duration')
+    await row.get('[title="增加时长"]').trigger('click')
+    expect(seconds.element.value).toBe('9')
+    await row.get('[title="减少时长"]').trigger('click')
+    expect(seconds.element.value).toBe('8')
+    await seconds.setValue('12')
+    expect(seconds.element.value).toBe('12')
+    expect(wrapper.get('.reference-field #video-generation-method').text()).toBe('文生视频')
+    wrapper.unmount()
+  })
+
+  it('previews, limits and submits mixed ZenVeo references per model without a mode selection', async () => {
+    const { wrapper, sdKey, clip, second } = await openZenVideo()
+    expect(wrapper.find('select#video-generation-method').exists()).toBe(false)
+    expect(wrapper.get('#video-generation-method').text()).toBe('文生视频')
+    expect(wrapper.get('.reference-field').text()).toContain('可选')
     const input = wrapper.get<HTMLInputElement>('input[type="file"]')
     expect(input.attributes('accept')).toContain('video/mp4')
     expect(input.attributes('accept')).toContain('audio/mpeg')
@@ -5486,6 +5549,7 @@ describe('CreatorStudioView', () => {
     Object.defineProperty(input.element, 'files', { configurable: true, value: [...files, files[1]] })
     await input.trigger('change')
     await vi.waitFor(() => expect(wrapper.findAll('.reference-item')).toHaveLength(3))
+    expect(wrapper.get('#video-generation-method').text()).toBe('参考素材生视频')
     expect(showError).toHaveBeenCalledWith('参考视频最多可添加 1 份')
     expect(wrapper.get('.reference-item video').attributes('aria-label')).toBe('clip.mp4')
     expect(wrapper.get('.reference-item audio').attributes('aria-label')).toBe('sound.wav')
@@ -5504,6 +5568,52 @@ describe('CreatorStudioView', () => {
     expect(wrapper.find('.reference-item audio').exists()).toBe(false)
     expect(wrapper.findAll('.reference-item img')).toHaveLength(1)
     expect(input.attributes('accept')).not.toContain('audio/')
+    wrapper.unmount()
+  })
+
+  it('keeps ZenVeo text generation available after removal and unsupported drops', async () => {
+    const { wrapper, second } = await openZenVideo()
+    await wrapper.get('#creator-prompt').setValue('自由运镜')
+    await wrapper.get('#creator-model').setValue(second)
+    const drop = (file: File) => wrapper.get('.upload-zone').trigger('drop', { dataTransfer: { files: [file] } })
+    await drop(new File(['clip'], 'clip.mp4', { type: 'video/mp4' }))
+    expect(showError).toHaveBeenCalledWith('当前模型不支持参考视频')
+    expect(wrapper.get('#video-generation-method').text()).toBe('文生视频')
+    await drop(new File(['image'], 'image.png', { type: 'image/png' }))
+    await vi.waitFor(() => expect(wrapper.get('#video-generation-method').text()).toBe('参考素材生视频'))
+    await wrapper.get('[title="移除参考素材"]').trigger('click')
+    expect(wrapper.get('#video-generation-method').text()).toBe('文生视频')
+    expect(wrapper.find('.upload-zone').exists()).toBe(true)
+    await wrapper.get('.generate-button').trigger('click')
+    await vi.waitFor(() => expect(createVideo).toHaveBeenCalledTimes(1))
+    const request = createVideo.mock.calls[0][1]
+    expect(request.model).toBe(second)
+    expect(request.referenceImageDataUrls).toBeUndefined()
+    expect(request.referenceVideoDataUrls).toBeUndefined()
+    expect(request.referenceAudioDataUrls).toBeUndefined()
+    expect(putHistory).toHaveBeenCalledWith(expect.objectContaining({ videoGenerationMethod: 'text' }))
+    wrapper.unmount()
+  })
+
+  it('chooses the ZenVeo method per shot and resets when switching to a model without audio', async () => {
+    const { wrapper, second } = await openZenVideo()
+    await wrapper.get<HTMLInputElement>('.toggle-row input').setValue(true)
+    await wrapper.get('#creator-prompt').setValue('按节奏移动')
+    const paste = new Event('paste')
+    Object.defineProperty(paste, 'clipboardData', { value: { files: [new File(['a'], 'a.mp3', { type: 'audio/mpeg' })] } })
+    window.dispatchEvent(paste)
+    await vi.waitFor(() => expect(wrapper.get('#video-generation-method').text()).toBe('参考素材生视频'))
+    await wrapper.get('.sequence-add').trigger('click')
+    await wrapper.get('#creator-prompt').setValue('远景')
+    expect(wrapper.get('#video-generation-method').text()).toBe('文生视频')
+    expect(wrapper.findAll('.sequence-shot')[0].text()).toContain('参考素材生视频')
+    expect(wrapper.get('.generate-button').attributes('disabled')).toBeUndefined()
+    await wrapper.get('#creator-model').setValue(second)
+    await flushPromises()
+    await wrapper.findAll('.sequence-shot')[0].trigger('click')
+    expect(wrapper.find('.reference-item').exists()).toBe(false)
+    expect(wrapper.get('#video-generation-method').text()).toBe('文生视频')
+    expect(wrapper.get('.generate-button').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
 

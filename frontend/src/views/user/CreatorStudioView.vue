@@ -809,7 +809,7 @@
                 <footer>
                   <span>
                     {{ videoGenerationMethodLabelFor(shot.generationMethod) }}
-                    <template v-if="shot.referenceImages.length"> · {{ shot.referenceImages.length }} {{ zenModelLimits ? '份参考素材' : '张参考图' }}</template>
+                    <template v-if="shot.referenceImages.length"> · {{ shot.referenceImages.length }} {{ zenReferenceLimits ? '份参考素材' : '张参考图' }}</template>
                   </span>
                   <span>{{ shot.aspectRatio }}</span>
                   <span>{{ shot.resolution }}</span>
@@ -1030,13 +1030,13 @@
             ></textarea>
           </div>
 
-          <div v-if="studioMode === 'video'" class="two-column-fields video-method-fields">
-            <div class="field-block">
+          <div v-if="studioMode === 'video'" class="two-column-fields video-method-fields" :class="{ 'video-params-duration': zenReferenceLimits }">
+            <div v-if="!zenReferenceLimits" class="field-block">
               <label for="video-generation-method">生成方式</label>
               <select id="video-generation-method" v-model="activeVideoGenerationMethod" class="studio-input" :disabled="processingReferenceImages">
                 <option value="text" :disabled="relayTierRequiresReference">文生视频 · 只用提示词{{ relayTierRequiresReference ? '（该模型需要参考图）' : '' }}</option>
                 <option value="image" :disabled="!firstFrameVideoSupported">首帧图生视频 · 1 张首帧图{{ firstFrameVideoSupported ? '' : '（当前模型不支持）' }}</option>
-                <option value="reference" :disabled="!referenceVideoSupported">{{ zenModelLimits ? '参考素材生视频 · ' + zenKindLabel : '参考图生视频 · 最多 ' + referenceVideoImageLimit + ' 张' }}{{ referenceVideoSupported ? '' : '（当前模型不支持）' }}</option>
+                <option value="reference" :disabled="!referenceVideoSupported">参考图生视频 · 最多 {{ referenceVideoImageLimit }} 张{{ referenceVideoSupported ? '' : '（当前模型不支持）' }}</option>
               </select>
             </div>
             <div class="field-block">
@@ -1054,14 +1054,30 @@
                 <Icon name="chevronDown" size="sm" />
               </button>
             </div>
+            <div class="field-block video-duration-field">
+              <label for="creator-video-duration">{{ professionalVideo ? `镜头 ${selectedShotIndex + 1} 时长` : '视频时长' }}</label>
+              <div class="stepper video-control-row">
+                <button type="button" title="减少时长" :disabled="configuredVideoDuration <= videoDurationRange.min" @click="adjustVideoDuration(-1)"><Icon name="minus" size="sm" /></button>
+                <label class="stepper-value">
+                  <input id="creator-video-duration" type="number" inputmode="numeric" :min="videoDurationRange.min" :max="videoDurationRange.max" step="1" :value="configuredVideoDuration" :style="{ width: `${String(configuredVideoDuration).length}ch` }" @input="fitVideoDurationInput" @change="commitVideoDurationInput" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" />
+                  <span>秒</span>
+                </label>
+                <button type="button" title="增加时长" :disabled="configuredVideoDuration >= videoDurationRange.max" @click="adjustVideoDuration(1)"><Icon name="plus" size="sm" /></button>
+              </div>
+            </div>
           </div>
 
           <div v-if="referenceFieldVisible" class="field-block reference-field">
             <div class="field-row">
-              <div><label>{{ referenceFieldLabel }}</label><small>{{ referenceHint }}</small></div>
+              <div>
+                <label>{{ referenceFieldLabel }}
+                  <output v-if="zenReferenceLimits" id="video-generation-method" class="automatic-video-method" aria-label="自动生成方式" aria-live="polite">{{ activeVideoGenerationMethod === 'image' ? '首帧图生视频' : activeVideoGenerationMethod === 'reference' ? '参考素材生视频' : '文生视频' }}</output>
+                </label>
+                <small>{{ referenceHint }}</small>
+              </div>
               <button type="button" class="inline-command" :disabled="processingReferenceImages" @click="openFilePicker"><Icon name="upload" size="sm" /> 添加</button>
             </div>
-            <input ref="fileInput" type="file" class="sr-only" :accept="zenReferenceLimits ? zenAccept(zenReferenceLimits) : referenceFormats.image.join(',')" :multiple="zenReferenceLimits ? true : maxReferenceImages > 1" :disabled="processingReferenceImages" @change="handleFileInput" />
+            <input ref="fileInput" type="file" class="sr-only" :accept="zenReferenceLimits ? zenAccept(zenReferenceLimits) : referenceFormats.image.join(',')" :multiple="zenReferenceLimits ? !museReferences : maxReferenceImages > 1" :disabled="processingReferenceImages" @change="handleFileInput" />
             <button
               type="button"
               class="upload-zone"
@@ -1088,7 +1104,12 @@
                 <img v-if="referenceKind(reference.file) === 'image'" :src="reference.url" :alt="`参考图 ${index + 1}`" :title="reference.file.name" />
                 <template v-else>
                   <span :title="reference.file.name">{{ reference.file.name }}</span>
-                  <video v-if="referenceKind(reference.file) === 'video'" :src="reference.url" controls playsinline preload="metadata" :aria-label="reference.file.name" />
+                  <CreatorVideoPlayer
+                    v-if="referenceKind(reference.file) === 'video'"
+                    class="reference-video-frame"
+                    :src="reference.url"
+                    :media-label="reference.file.name"
+                  />
                   <audio v-else :src="reference.url" controls preload="metadata" :aria-label="reference.file.name" />
                 </template>
                 <button type="button" :title="zenReferenceLimits ? '移除参考素材' : '移除参考图'" @click="removeReference(index)"><Icon name="x" size="xs" /></button>
@@ -1160,18 +1181,6 @@
           </template>
 
           <template v-else>
-            <div class="field-block">
-              <label for="creator-video-duration">{{ professionalVideo ? `镜头 ${selectedShotIndex + 1} 时长` : '视频时长' }}</label>
-              <div class="stepper video-control-row">
-                <button type="button" title="减少时长" :disabled="configuredVideoDuration <= videoDurationRange.min" @click="adjustVideoDuration(-1)"><Icon name="minus" size="sm" /></button>
-                <label class="stepper-value">
-                  <input id="creator-video-duration" type="number" inputmode="numeric" :min="videoDurationRange.min" :max="videoDurationRange.max" step="1" :value="configuredVideoDuration" :style="{ width: `${String(configuredVideoDuration).length}ch` }" @input="fitVideoDurationInput" @change="commitVideoDurationInput" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" />
-                  <span>秒</span>
-                </label>
-                <button type="button" title="增加时长" :disabled="configuredVideoDuration >= videoDurationRange.max" @click="adjustVideoDuration(1)"><Icon name="plus" size="sm" /></button>
-              </div>
-            </div>
-
             <label class="toggle-row professional-toggle video-control-row">
               <span class="professional-toggle-icon"><Icon name="grid" size="sm" /></span>
               <span class="professional-toggle-copy"><strong>{{ shotWorkspaceShown ? '收起多镜头制作' : '多镜头制作' }}</strong><small>把视频拆成几个镜头，选中后在右侧编辑</small></span>
@@ -1448,7 +1457,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, reactive, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useMediaQuery, useResizeObserver, useScrollLock } from '@vueuse/core'
 import CreatorImage from '@/components/common/CreatorImage.vue'
 import CreatorVideoPlayer from '@/components/common/CreatorVideoPlayer.vue'
@@ -1483,6 +1492,7 @@ import {
 import {
   applyMiniMaxCatalog,
   isLegacyMiniMaxH3Model,
+  isZenH3,
   isMiniMaxH3Model,
   MINIMAX_H3_ASPECT_RATIOS,
   MINIMAX_H3_MAX_REFERENCE_IMAGES,
@@ -2445,10 +2455,16 @@ const activeReferenceImages = computed<ReferenceImage[]>({
     }
   },
 })
-const zenModelLimits = computed(() => studioMode.value === 'video' && selectedSeedanceTier.value && selectedModel.value.toLowerCase().startsWith('zenveo-')
-  ? zenLimits(selectedSeedanceTier.value) : null)
-const zenReferenceLimits = computed(() => activeVideoGenerationMethod.value === 'reference' ? zenModelLimits.value : null)
-const zenKindLabel = computed(() => referenceKinds.filter(kind => zenModelLimits.value?.[kind]).map(kind => kindNames[kind]).join('、') || '无可用素材')
+const museReferences = computed(() => studioMode.value === 'video' && isMuseVideoModel(selectedModel.value))
+const zenReferenceLimits = computed(() => {
+  if (museReferences.value) return { image: 1, video: 0, audio: 0 }
+  const model = selectedModel.value
+  const tier = isZenH3(model) ? selectedMiniMaxTier.value : model.toLowerCase().startsWith('zenveo-') ? selectedSeedanceTier.value : null
+  if (!tier) return null
+  const limits = zenLimits(tier)
+  return limits.image || limits.video || limits.audio ? limits : null
+})
+const zenKindLabel = computed(() => referenceKinds.filter(kind => zenReferenceLimits.value?.[kind]).map(kind => kindNames[kind]).join('、') || '无可用素材')
 const referenceCounts = computed(() => {
   const counts = { image: 0, video: 0, audio: 0 }
   for (const ref of activeReferenceImages.value) counts[referenceKind(ref.file)]++
@@ -2456,6 +2472,7 @@ const referenceCounts = computed(() => {
 })
 const maxReferenceImages = computed(() => {
   if (studioMode.value === 'video') {
+    if (zenReferenceLimits.value) return zenReferenceLimits.value.image
     if (activeVideoGenerationMethod.value === 'text') return 0
     return activeVideoGenerationMethod.value === 'image' ? 1 : referenceVideoImageLimit.value
   }
@@ -2463,16 +2480,19 @@ const maxReferenceImages = computed(() => {
   return 3
 })
 const maxOutputCount = computed(() => isSingleOutputImageModel(selectedModel.value, imageResolution.value, imageCapability.value) ? 1 : 4)
-const referenceFieldVisible = computed(() => studioMode.value === 'image' || activeVideoGenerationMethod.value !== 'text')
+const referenceFieldVisible = computed(() => studioMode.value === 'image' || !!zenReferenceLimits.value || activeVideoGenerationMethod.value !== 'text')
 const referenceFieldLabel = computed(() => zenReferenceLimits.value ? '参考素材' : studioMode.value === 'video' && activeVideoGenerationMethod.value === 'image' ? '首帧图' : '参考图')
 const referenceHint = computed(() => {
-  if (zenReferenceLimits.value) return '至少选择一份支持的素材'
+  if (museReferences.value) return '可选，最多 1 张图片作为首帧'
+  if (zenReferenceLimits.value && relayTierRequiresReference.value) return '必选，至少 1 张参考图'
+  if (zenReferenceLimits.value) return '可选，未添加素材时只使用提示词'
   if (studioMode.value === 'video' && activeVideoGenerationMethod.value === 'image') return professionalVideo.value ? '必选，仅 1 张，作为当前镜头首帧' : '必选，仅 1 张，作为视频首帧'
   if (studioMode.value === 'video') return `必选，最多 ${referenceVideoImageLimit.value} 张`
   return `可选，最多 ${maxReferenceImages.value} 张`
 })
 const referenceUploadDescription = computed(() => {
   const limitsByKind = zenReferenceLimits.value
+  if (museReferences.value) return 'PNG / JPG / WEBP · 图片 ≤ 10MB，自动压缩'
   if (limitsByKind) return [
     limitsByKind.image && '图片 ≤ 10MB，自动压缩',
     limitsByKind.video && 'MP4 / WebM',
@@ -2678,6 +2698,7 @@ function miniMaxOptionPriceLabel(model: string) {
   const index = prices.findIndex(cost => cost != null && Number.isFinite(cost))
   if (index < 0) return ''
   const amount = tier.perRequest ? prices[index]! : prices[index]! / (index + 1)
+  if (isZenH3(model)) return ` · ${formatScaled(amount, 1, 2).slice(1)}元/${tier.perRequest ? '条' : 's'}`
   return ` · ${formatScaled(amount, 1, 2).replace(/^\$/, '')}/${tier.perRequest ? '条' : '秒'}`
 }
 function videoResolutionPriceLabel(resolution: string) {
@@ -2737,6 +2758,10 @@ const selectableModelOptions = computed(() => modelOptions.value)
 const canGenerate = computed(() => {
   // Slots redone in place run beside a new creation; only a work still drawing for the first time blocks it.
   if (generationViewVisible.value || loadingModels.value || restoringWorkSettings.value || processingReferenceImages.value || !selectedApiKey.value || !selectedModel.value || !effectivePrompt.value || effectivePrompt.value.length > promptLimit.value) return false
+  if (studioMode.value === 'video' && relayTierRequiresReference.value) {
+    const hasImage = (items: ReferenceImage[]) => items.some(item => referenceKind(item.file) === 'image')
+    if (professionalVideo.value ? videoShots.value.some(shot => !hasImage(shot.referenceImages)) : !hasImage(referenceImages.value)) return false
+  }
   if (studioMode.value === 'video' && professionalVideo.value) {
     return videoShots.value.length > 0
       && videoShots.value.every(shot => (
@@ -2752,7 +2777,6 @@ const professionalVideoReferenceError = computed(() => {
   if (studioMode.value !== 'video' || !professionalVideo.value) return ''
   const index = videoShots.value.findIndex(shot => shot.generationMethod !== 'text' && !shot.referenceImages.length)
   if (index < 0) return ''
-  if (zenModelLimits.value) return `镜头 ${index + 1} 至少需要一份参考素材`
   return videoShots.value[index].generationMethod === 'image'
     ? `镜头 ${index + 1} 的首帧图生视频需要 1 张首帧图`
     : `镜头 ${index + 1} 的参考图生视频至少需要 1 张参考图`
@@ -2851,7 +2875,9 @@ function isGrokVideo15Model(model: string) {
 }
 
 function supportsReferenceVideo(model: string) {
-  return isGrokVideo15Model(model) || (miniMaxH3Tier(model)?.maxReferenceImages ?? 0) > 0 || Boolean(seedanceVideoTier(model)?.supportsUploadedReferences)
+  if (isMuseVideoModel(model)) return false
+  const h3 = miniMaxH3Tier(model)
+  return isGrokVideo15Model(model) || Boolean(h3?.maxReferenceImages || h3?.maxReferenceVideos || h3?.maxReferenceAudios) || Boolean(seedanceVideoTier(model)?.supportsUploadedReferences)
 }
 
 // Muse and direct Grok models animate one image as the first frame; other relays do not.
@@ -2893,6 +2919,10 @@ function imageModelTag(work: CreatorHistoryItem) {
 // second at one resolution, so its entry carries the selected model's quote.
 function modelOptionLabel(model: string) {
   const miniMaxTier = miniMaxH3Tier(model)
+  if (miniMaxTier && isZenH3(model)) {
+    const resolution = miniMaxTier.resolution === '1440p' ? '2K' : miniMaxTier.resolution
+    return `${miniMaxTier.name} · ${resolution} · ${miniMaxTier.perRequest ? '按条' : '按秒'}${miniMaxOptionPriceLabel(model)}`
+  }
   if (miniMaxTier) return `${miniMaxTier.optionLabel || modelLabel(model)}${miniMaxOptionPriceLabel(model)}`
   const label = modelLabel(model)
   if (videoCapability.value === 'seedance' && model.toLowerCase().startsWith('zenveo-')) {
@@ -2908,7 +2938,7 @@ function modelOptionLabel(model: string) {
   if (!tier) return label
   const museLabel = `Muse 视频 · ${tier.resolution} · 按秒`
   const cost = model === selectedModel.value ? videoShotPrice(tier.resolution, 1) : null
-  return cost == null ? museLabel : `${museLabel} · ${formatScaled(cost, 1, 2).replace(/^\$/, '')}/秒`
+  return cost == null ? museLabel : `${museLabel} · ${formatScaled(cost, 1, 2).slice(1)}元/s`
 }
 
 function videoModelLabel(model: string) {
@@ -2933,7 +2963,7 @@ function videoProviderLabel(model: string) {
 }
 
 function videoGenerationMethodLabelFor(method: VideoGenerationMethod, model = selectedModel.value) {
-  if (method === 'reference' && model?.startsWith('zenveo-')) return '参考素材生视频'
+  if (method === 'reference' && (model?.startsWith('zenveo-') || isZenH3(model || ''))) return '参考素材生视频'
   return {
     text: '文生',
     image: '首帧图生',
@@ -2963,7 +2993,8 @@ function filterModels(models: string[]) {
     if (videoCapability.value === 'minimax') {
       const order = miniMaxCatalogModels().map(([model]) => model)
       return clean
-        .filter(model => isMiniMaxH3Model(model) && model.toLowerCase() in (prices?.['minimax-h3'] || {}))
+        .filter(model => isMiniMaxH3Model(model) && model.toLowerCase() in (prices?.['minimax-h3'] || {}) &&
+          (!isZenH3(model) || Number(prices?.['minimax-h3']?.[model.toLowerCase()]) > 0))
         .sort((a, b) => order.indexOf(a.toLowerCase()) - order.indexOf(b.toLowerCase()))
     }
     // Group Seedance lines by resolution; within one, per-clip lines come
@@ -5429,7 +5460,7 @@ async function generateVideoWork(work: CreatorHistoryItem, input: VideoGeneratio
         // A create rejected because the provider could not read the image
         // created no task, so it is sent again like a temporary outage.
         // ZenVeo may have accepted the POST before a gateway timeout.
-        if (input.model.toLowerCase().startsWith('zenveo-')) throw error
+        if (input.model.toLowerCase().startsWith('zenveo-') || isZenH3(input.model) || isMuseVideoModel(input.model)) throw error
         const retryable = isRetryableGrokTransientError(error) || PROVIDER_IMAGE_FETCH_FAILURE.test(errorMessage(error, ''))
         if (!retryable || attempt >= VIDEO_SUBMISSION_RETRY_DELAYS_MS.length) throw error
         const retryNumber = attempt + 1
@@ -6671,9 +6702,9 @@ async function restoreWorkSettings(work: CreatorHistoryItem) {
     await loadModels()
     if (sequence !== restoreSettingsSequence) return
     restoreSettingsScroll = captureSettingsScroll()
-    if (work.model && videoCapability.value === 'seedance' && work.type === 'video' &&
+    if (work.model && ['seedance', 'minimax'].includes(videoCapability.value) && work.type === 'video' &&
         !modelOptions.value.includes(work.model) && (work.model.toLowerCase().startsWith('zenveo-') ||
-          modelOptions.value.some(id => id.startsWith('zenveo-')))) {
+          isZenH3(work.model) || modelOptions.value.some(id => id.startsWith('zenveo-') || isZenH3(id)))) {
       appStore.showWarning('原视频模型已不可用，请重新选择模型')
       selectedModel.value = ''
     } else if (work.model) {
@@ -6786,7 +6817,7 @@ async function regenerateWork(work: CreatorHistoryItem) {
   await nextTick()
   revealSettingsOnMobile()
   appStore.showWarning(missingReferences
-    ? work.model?.startsWith('zenveo-')
+    ? (work.model?.startsWith('zenveo-') || isZenH3(work.model || ''))
       ? '参考素材未能全部恢复，请检查当前模型支持的类型和数量后重新添加'
       : '原参考图未保存在历史中，已带回参数，请重新上传参考图后生成'
     : '已带回参数，当前设置无法直接重新生成，请检查后再点击生成')
@@ -7963,7 +7994,7 @@ function resultParameterFields(work: CreatorHistoryItem) {
   }
   fields.push(
     { label: '生成数量', value: `${resultOutputCount(work)} ${work.type === 'image' ? '张' : '段'}` },
-    work.type === 'video' && work.model?.startsWith('zenveo-')
+    work.type === 'video' && (work.model?.startsWith('zenveo-') || isZenH3(work.model || ''))
       ? { label: '参考素材', value: `${work.referenceCount || 0} 份` }
       : { label: '参考图', value: `${work.referenceCount || 0} 张` },
     ...(work.status === 'pending'
@@ -8260,13 +8291,12 @@ function trimReferenceImages(maximum = maxReferenceImages.value) {
   if (studioMode.value === 'video') {
     let removedMedia = false
     const trim = (items: ReferenceImage[], method: VideoGenerationMethod) => {
-      const limits = method === 'reference' && zenModelLimits.value
-        ? zenModelLimits.value : { image: method === 'image' ? 1 : method === 'text' ? 0 : referenceVideoImageLimit.value, audio: 0, video: 0 }
+      const limits = zenReferenceLimits.value ?? { image: method === 'image' ? 1 : method === 'text' ? 0 : referenceVideoImageLimit.value, audio: 0, video: 0 }
       const seen = { image: 0, video: 0, audio: 0 }
       for (let i = 0; i < items.length;) {
         const kind = referenceKind(items[i].file)
         if (++seen[kind] > limits[kind]) {
-          if (kind !== 'image' || zenModelLimits.value) removedMedia = true
+          if (kind !== 'image' || zenReferenceLimits.value) removedMedia = true
           URL.revokeObjectURL(items[i].url)
           items.splice(i, 1)
         } else i++
@@ -8280,8 +8310,21 @@ function trimReferenceImages(maximum = maxReferenceImages.value) {
   while (activeReferenceImages.value.length > maximum) removeReference(activeReferenceImages.value.length - 1)
 }
 
-// Restoring a work briefly passes through other models; trim once it settles.
-watch([maxReferenceImages, zenModelLimits, activeVideoGenerationMethod], ([maximum]) => {
+// Keep the submitted method and history in sync for each shot, including inactive shots.
+watchEffect(() => {
+  if (!zenReferenceLimits.value || restoringWorkSettings.value) return
+  const method = (count: number): VideoGenerationMethod => {
+    if (!count && !relayTierRequiresReference.value) return 'text'
+    return museReferences.value ? 'image' : 'reference'
+  }
+  videoGenerationMethod.value = method(referenceImages.value.length)
+  for (const shot of videoShots.value) shot.generationMethod = method(shot.referenceImages.length)
+})
+
+// The first accepted file changes the automatic method mid-batch. Only manual
+// method changes should interrupt uploads. Wait for history restoration to settle.
+const manualVideoMethod = computed(() => zenReferenceLimits.value ? null : activeVideoGenerationMethod.value)
+watch([maxReferenceImages, zenReferenceLimits, manualVideoMethod], ([maximum]) => {
   if (restoringWorkSettings.value) return
   if (processingReferenceImages.value && studioMode.value === 'video') {
     referenceUploadSequence++
@@ -8603,7 +8646,7 @@ onBeforeUnmount(() => {
   .collapse-action,
   .history-reopen,
   .brief-topline button,
-  .reference-item button,
+  .reference-item > button,
 .preview-close {
   display: inline-flex;
   align-items: center;
@@ -9228,6 +9271,11 @@ onBeforeUnmount(() => {
 .field-row small { display: block; margin-top: 6px; color: #8492a6; font-size: 10px; line-height: 1.5; }
 .creator-field-hint { color: var(--creator-accent-strong) !important; }
 .studio-input { width: 100%; min-height: 42px; padding: 0 12px; border: 1px solid #d7e0e7; border-radius: var(--creator-radius); outline: none; color: #1b2638; background: #fff; font-size: 12px; transition: 150ms ease; }
+.automatic-video-method { display: inline-block; margin-left: 5px; padding: 2px 7px; border-radius: 6px; color: var(--creator-accent-strong); background: rgb(52 175 151 / 9%); font-size: 11px; font-weight: 600; }
+.video-method-fields:not(.video-params-duration) .video-duration-field { grid-column: 1 / -1; }
+.video-params-duration .stepper { height: 42px; min-height: 42px; }
+.video-params-duration .stepper button { width: min(30%, 42px); }
+.video-params-duration .image-size-trigger { padding-inline: clamp(6px, 2vw, 12px); }
 .studio-input:disabled { cursor: not-allowed; color: #97a3b2; background: #f4f6f7; }
 .model-input { height: 42px; contain: layout; }
 .model-input.is-loading:disabled:not(:invalid) { color: #1b2638; background: #fff; }
@@ -9342,13 +9390,22 @@ textarea.studio-input { padding: 10px 12px; resize: vertical; }
 .reference-counts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; font-size: 11px; }
 .reference-counts span { padding: 3px 7px; border-radius: 6px; color: var(--creator-accent-strong); background: rgb(52 175 151 / 9%); }
 .reference-counts .unavailable { color: #78869a; background: rgb(128 140 160 / 9%); }
-.reference-item.reference-media { grid-column: 1 / -1; min-width: 0; aspect-ratio: auto; padding: 7px; }
+.reference-item.reference-media { grid-column: 1 / -1; min-width: 0; aspect-ratio: auto; padding: 7px; border-radius: var(--creator-radius-large); }
 .reference-media > span { display: block; margin: 0 26px 7px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #435166; font-size: 12px; }
-.reference-media video, .reference-media audio { display: block; width: 100%; max-height: 200px; border-radius: 6px; }
-.reference-media video { background: #131a26; }
-.reference-media audio { height: 38px; }
+.reference-video-frame:not(:fullscreen) { width: 100%; aspect-ratio: 16 / 9; min-height: 140px; max-height: 200px; grid-template-rows: minmax(0, 1fr); border-radius: var(--creator-radius-large); }
+@container (min-width: 280px) and (max-width: 300px) {
+  .reference-video-frame :deep(.video-time) { display: inline; }
+}
+@container (max-width: 440px) {
+  .reference-video-frame :deep(.video-volume-slider) { position: absolute; right: 0; bottom: 100%; border-radius: var(--creator-radius-small); background-color: rgb(12 22 42 / 82%); }
+}
+@media (max-width: 639px), (pointer: coarse) {
+  .reference-media > span { margin-right: 48px; min-height: 38px; line-height: 38px; }
+  .reference-video-frame :deep(.video-controls) { min-height: 46px; gap: 1px; padding-inline: 3px; }
+}
+.reference-media audio { display: block; width: 100%; height: 38px; border-radius: var(--creator-radius); overflow: hidden; }
 .reference-item img { width: 100%; height: 100%; object-fit: cover; }
-.reference-item button { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border: 0; color: #fff; background: rgb(22 30 42 / 70%); }
+.reference-item > button { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border: 0; color: #fff; background: rgb(22 30 42 / 70%); }
 .history-reference-note { margin: 8px 0 0; color: #8a98aa; font-size: 10px; line-height: 1.5; }
 .two-column-fields,
 .advanced-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -9672,7 +9729,7 @@ textarea.studio-input { padding: 10px 12px; resize: vertical; }
   .history-entry-surface { gap: 7px; min-height: 44px; padding-right: 10px; }
   .history-entry-icon { flex-basis: 30px; width: 30px; height: 30px; }
   .history-entry-copy strong { font-size: 12px; }
-  .two-column-fields,
+  .two-column-fields:not(.video-params-duration),
   .advanced-grid { grid-template-columns: 1fr; }
   .video-params-result { flex-direction: column; align-items: flex-start; }
   .video-params-cost { text-align: left; }

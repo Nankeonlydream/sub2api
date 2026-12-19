@@ -78,7 +78,7 @@ func isZenVeoVideoModelID(model string) bool {
 }
 
 func isZenVeoVideoAccount(account *Account) bool {
-	if account == nil || account.Type != AccountTypeAPIKey || account.Platform != PlatformDeepseek {
+	if account == nil || account.Type != AccountTypeAPIKey || (account.Platform != PlatformDeepseek && account.Platform != PlatformMiniMax) {
 		return false
 	}
 	u, err := url.Parse(strings.TrimSpace(account.GetCredential("base_url")))
@@ -96,6 +96,10 @@ func (a *Account) supportsZenVeoVideoModel(model string) bool {
 	if !isZenVeoVideoAccount(a) {
 		return false
 	}
+	if a.Platform == PlatformMiniMax {
+		tier, ok := lookupMiniMaxH3Tier(model)
+		return ok && tier.ZenEntry != nil && a.GetModelMapping()[model] == tier.ZenEntry.UpstreamModel
+	}
 	entry, ok := currentZenVeo().models[model]
 	return ok && a.GetModelMapping()[model] == entry.UpstreamModel
 }
@@ -111,6 +115,9 @@ func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, a
 		return skippedUpstreamModelSync("unverified_catalog", nil), nil
 	}
 	entries := currentZenVeo().entries
+	if account.Platform == PlatformMiniMax {
+		entries = zenH3Entries()
+	}
 	models := make([]string, 0, len(entries))
 	mapping := make(map[string]string)
 	for _, entry := range entries {
@@ -196,14 +203,19 @@ func prepareZenVeoVideoCreate(account *Account, body []byte, result *OpenAIForwa
 	}
 	model := strings.ToLower(info.Model)
 	entry, ok := currentZenVeo().models[model]
-	if !ok || !isZenVeoVideoAccount(account) || account.GetModelMapping()[model] != entry.UpstreamModel || entry.Resolution != info.Resolution || !entry.tier().allows(info.DurationSeconds) {
+	if !ok || !isZenVeoVideoAccount(account) || account.Platform != PlatformDeepseek || account.GetModelMapping()[model] != entry.UpstreamModel || entry.Resolution != info.Resolution || !entry.tier().allows(info.DurationSeconds) {
 		return nil, fmt.Errorf("ZenVeo model is not enabled on this account")
 	}
+	return buildZenVideoBody(body, info, entry, result)
+}
+
+func buildZenVideoBody(body []byte, info GrokMediaRequestInfo, entry zenVeoVideoEntry, result *OpenAIForwardResult) ([]byte, error) {
+	model := strings.ToLower(info.Model)
 	fields, err := parseZenVeoVideoFields(body, entry)
 	if err != nil {
 		return nil, err
 	}
-	resolution := info.Resolution
+	resolution := entry.Resolution
 	if resolution == "2k" || resolution == "4k" {
 		resolution = strings.ToUpper(resolution)
 	}
@@ -309,6 +321,9 @@ func zenVeoVideoState(body []byte) string {
 }
 
 func rewriteZenVeoVideoBody(body []byte) []byte {
+	return rewriteZenBody(body, currentZenVeo().entries, zenVeoModelPrefix)
+}
+func rewriteZenBody(body []byte, entries []zenVeoVideoEntry, prefix string) []byte {
 	// Only the gateway content route should be exposed, never a temporary CDN URL.
 	for _, path := range []string{"url", "result_url", "video_url", "download_url", "metadata.url", "result.url"} {
 		if out, err := sjson.DeleteBytes(body, path); err == nil {
@@ -316,10 +331,10 @@ func rewriteZenVeoVideoBody(body []byte) []byte {
 		}
 	}
 	if model := gjson.GetBytes(body, "model").String(); model != "" {
-		clientModel := zenVeoModelPrefix + strings.ToLower(model)
+		clientModel := prefix + strings.ToLower(model)
 		resolution := gjson.GetBytes(body, "resolution").String()
-		for _, e := range currentZenVeo().entries {
-			if e.UpstreamModel == model && strings.EqualFold(e.Resolution, resolution) {
+		for _, e := range entries {
+			if e.UpstreamModel == model && (strings.EqualFold(e.Resolution, resolution) || (prefix == zenH3Prefix && resolution == "")) {
 				clientModel = e.Model
 				break
 			}

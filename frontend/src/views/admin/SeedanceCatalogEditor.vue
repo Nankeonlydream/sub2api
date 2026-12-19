@@ -7,19 +7,19 @@
           :disabled="busy" :aria-pressed="isZen === (line === 'zenveo')" :data-line="line"
           @click="switchLine(line === 'zenveo')">{{ line === 'zenveo' ? 'ZenVeo' : tc('legacy') }}</button>
       </div>
-      <p class="text-xs text-gray-500 dark:text-gray-400">{{ tc(isZen ? 'zenHint' : 'hint') }}</p>
+      <p class="text-xs text-gray-500 dark:text-gray-400">{{ tc(isZen || isMiniMax ? 'zenHint' : 'hint') }}</p>
       <ZenVeoReview v-if="show && isZen && groupId && revision && !failed"
         :group-id="groupId" :revision="revision" :tariff="tariff || {}" :multiplier="multiplier ?? 1"
         :staged="rows.map(row => row.upstream.trim())" :dirty="initial !== JSON.stringify(rows)" :disabled="busy"
         @stage="stage" @locate="locate" />
       <div v-for="(row, index) in rows" :id="'catalog-row-' + row.key" :key="row.key" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="seedance-catalog-row">
         <div class="grid grid-cols-1 gap-2" :class="isZen ? 'sm:grid-cols-2' : 'sm:grid-cols-3'">
-          <label v-if="isZen" class="text-xs">{{ tc('model') }}
+          <label v-if="isZen || isMiniMax" class="text-xs">{{ tc('model') }}
             <input v-model="row.upstream" class="input mt-1 font-mono" data-field="upstream" />
           </label>
-          <label class="text-xs">{{ tc(isZen ? 'siteModel' : 'model') }}
-            <input v-model="row.model" class="input mt-1 font-mono" :readonly="isZen && row.saved"
-              :placeholder="isZen ? zenID(row) : ''" data-field="model" />
+          <label class="text-xs">{{ tc(isZen || isMiniMax ? 'siteModel' : 'model') }}
+            <input v-model="row.model" class="input mt-1 font-mono" :readonly="(isZen || (isMiniMax && !!row.upstream)) && row.saved"
+              :placeholder="isZen || (isMiniMax && !!row.upstream) ? zenID(row) : ''" data-field="model" />
           </label>
           <label class="text-xs">{{ tc('name') }}
             <input v-model="row.name" class="input mt-1" maxlength="100" data-field="name" />
@@ -62,10 +62,10 @@
           <label class="text-xs">{{ tc('referenceImages') }}
             <input v-model.number="row.maxReferenceImages" type="number" min="0" :max="isMiniMax ? 9 : 100" class="input mt-1 w-28" data-field="reference-images" />
           </label>
-          <label v-if="isZen" class="text-xs">{{ tc('videos') }}
+          <label v-if="isZen || isMiniMax" class="text-xs">{{ tc('videos') }}
             <input v-model.number="row.videos" type="number" min="0" max="10" class="input mt-1 w-20" data-field="videos" />
           </label>
-          <label v-if="isZen" class="text-xs">{{ tc('audios') }}
+          <label v-if="isZen || isMiniMax" class="text-xs">{{ tc('audios') }}
             <input v-model.number="row.audios" type="number" min="0" max="10" class="input mt-1 w-20" data-field="audios" />
           </label>
           <label v-if="isMiniMax" class="inline-flex items-center gap-1 text-xs">
@@ -184,7 +184,7 @@ let nextKey = 0
 let request = 0
 
 function zenID(row: Row) {
-  return row.model.trim() || 'zenveo-' + row.upstream.trim().toLowerCase()
+  return row.model.trim() || (isMiniMax ? 'minimax-h3-zen-' : 'zenveo-') + row.upstream.trim().toLowerCase()
 }
 
 function switchLine(zen: boolean) {
@@ -202,7 +202,7 @@ function rowFromEntry(entry: CatalogEntry): Row {
   return {
     key: nextKey++,
     saved: true,
-    upstream: 'upstream_model' in entry ? entry.upstream_model : '',
+    upstream: 'upstream_model' in entry ? entry.upstream_model || '' : '',
     videos: 'max_reference_videos' in entry ? (entry.max_reference_videos ?? 0) : 0,
     audios: 'max_reference_audios' in entry ? (entry.max_reference_audios ?? 0) : 0,
     model: entry.model,
@@ -301,8 +301,8 @@ async function save() {
     // Keep the editor's option order; the first ratio is Creator Studio's fallback.
     const ratios = isZen.value ? [...row.aspectRatios] : aspectRatioOptions.filter(ratio => row.aspectRatios.includes(ratio))
     entries.push({
-      model: isZen.value ? zenID(row) : row.model.trim(),
-      ...(isZen.value ? {
+      model: isZen.value || (isMiniMax && row.upstream.trim()) ? zenID(row) : row.model.trim(),
+      ...(isZen.value || (isMiniMax && row.upstream.trim()) ? {
         upstream_model: row.upstream.trim(),
         max_reference_videos: Number(row.videos),
         max_reference_audios: Number(row.audios),

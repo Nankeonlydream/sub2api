@@ -58,7 +58,7 @@ type RelayVideoSettlementRepository interface {
 }
 
 // The production lane wrapper exposes monetary operations but hides the
-// underlying video store. Restore only ZenVeo here: other providers must keep
+// underlying video store. Restore only managed ZenVeo and Muse jobs here: other providers must keep
 // their existing billing policy and their historical jobs must stay untouched.
 func (s *OpenAIGatewayService) relayVideoRepo() (RelayVideoSettlementRepository, bool) {
 	if lanes, ok := s.usageBillingRepo.(*upstreamUsageBillingLanes); ok {
@@ -79,7 +79,7 @@ func (s *OpenAIGatewayService) UsesRelayVideoSettlement(model string) bool {
 		return false
 	}
 	_, scoped := s.usageBillingRepo.(*upstreamUsageBillingLanes)
-	return !scoped || isZenVeoVideoModelID(model)
+	return !scoped || isZenVeoVideoModelID(model) || isZenH3(model) || strings.EqualFold(model, MuseVideoModel)
 }
 
 type relayVideoAcceptanceKey struct{}
@@ -222,7 +222,7 @@ func (s *OpenAIGatewayService) pollRelayVideoSettlement(ctx context.Context, tas
 	}
 	relay := seedanceVideoRelayForAccount(account)
 	if strings.HasPrefix(task.TaskID, "minimax-h3:") {
-		relay = miniMaxH3Relay
+		relay = miniMaxRelayForAccount(account)
 	}
 	base, err := s.validateUpstreamBaseURL(account.GetCredential("base_url"))
 	if err != nil {
