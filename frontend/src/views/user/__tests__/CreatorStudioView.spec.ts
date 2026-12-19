@@ -5453,6 +5453,60 @@ describe('CreatorStudioView', () => {
     }
   })
 
+  it('previews, limits and submits mixed ZenVeo references per model', async () => {
+    const clip = 'zenveo-dola2.0'
+    const second = 'zenveo-ttseadanco2.5-720'
+    const sdGroup = { ...group, id: 7800, name: 'Seedance', description: '', platform: 'deepseek', rate_multiplier: 2,
+      video_model_prices: { seedance: { [clip]: 0.8, [second]: 0.3, 'zenveo-unavailable': 4 } } } as Group
+    const sdKey = { ...createdKey, id: 31, key: 'sk-sd', group_id: sdGroup.id, group: sdGroup }
+    listGroups.mockResolvedValue([group, sdGroup])
+    listKeys.mockResolvedValue({ items: [createdKey, sdKey], total: 2, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: second }, { id: clip }])
+    const tier = { resolution: '720p', min_seconds: 5, max_seconds: 15, max_reference_images: 9, note: '' }
+    getSeedanceCatalog.mockResolvedValue({ customized: false, entries: [], zenveo_entries: [
+      { ...tier, model: clip, max_reference_videos: 1, max_reference_audios: 1, name: 'dola2.0 · ZenVeo', per_request: true },
+      { ...tier, model: second, name: 'TTseadanco2.5-720 · ZenVeo', per_request: false },
+    ] })
+    const { applySeedanceCatalog } = await import('@/utils/seedanceVideo')
+    onTestFinished(() => applySeedanceCatalog(null))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await openGrokVideo(wrapper)
+    await flushPromises()
+    await wrapper.findAll('.video-capability-switch button')[0].trigger('click')
+    await flushPromises()
+
+    await wrapper.get('#video-generation-method').setValue('reference')
+    const input = wrapper.get<HTMLInputElement>('input[type="file"]')
+    expect(input.attributes('accept')).toContain('video/mp4')
+    expect(input.attributes('accept')).toContain('audio/mpeg')
+    const files = [new File(['image'], 'image.png', { type: 'image/png' }),
+      new File(['clip'], 'clip.mp4', { type: 'video/mp4' }),
+      new File(['sound'], 'sound.wav', { type: 'audio/x-wav' })]
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [...files, files[1]] })
+    await input.trigger('change')
+    await vi.waitFor(() => expect(wrapper.findAll('.reference-item')).toHaveLength(3))
+    expect(showError).toHaveBeenCalledWith('参考视频最多可添加 1 份')
+    expect(wrapper.get('.reference-item video').attributes('aria-label')).toBe('clip.mp4')
+    expect(wrapper.get('.reference-item audio').attributes('aria-label')).toBe('sound.wav')
+    await wrapper.get('#creator-prompt').setValue('使用这些参考素材')
+    await wrapper.get('.generate-button').trigger('click')
+    await vi.waitFor(() => expect(createVideo).toHaveBeenCalledTimes(1))
+    expect(createVideo).toHaveBeenCalledWith(sdKey.key, expect.objectContaining({
+      model: clip, referenceImageDataUrls: [expect.stringContaining('data:image/png;')],
+      referenceVideoDataUrls: [expect.stringContaining('data:video/mp4;')],
+      referenceAudioDataUrls: [expect.stringContaining('data:audio/wav;')],
+    }))
+    expect(putHistory).toHaveBeenCalledWith(expect.objectContaining({ shotReferenceBlobs: [expect.arrayContaining([expect.any(Blob), expect.any(Blob), expect.any(Blob)])] }))
+    await wrapper.get('#creator-model').setValue(second)
+    await flushPromises()
+    expect(wrapper.find('.reference-item video').exists()).toBe(false)
+    expect(wrapper.find('.reference-item audio').exists()).toBe(false)
+    expect(wrapper.findAll('.reference-item img')).toHaveLength(1)
+    expect(input.attributes('accept')).not.toContain('audio/')
+    wrapper.unmount()
+  })
+
   it('shows the effective ZenVeo unit price on each option without changing its model ID', async () => {
     const clip = 'zenveo-dola2.0'
     const second = 'zenveo-ttseadanco2.5-720'

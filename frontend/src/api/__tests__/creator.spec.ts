@@ -566,6 +566,30 @@ describe('creator gateway API', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('separates mixed references and rejects unsupported media before sending', async () => {
+    const { applySeedanceCatalog } = await import('@/utils/seedanceVideo')
+    const { createCreatorVideo } = await import('@/api/creator')
+    const model = 'zenveo-example'
+    applySeedanceCatalog({ customized: false, entries: [], zenveo_entries: [
+      { model, name: 'Example', note: '', resolution: '720p', min_seconds: 5, max_seconds: 10, per_request: true,
+        max_reference_images: 1, max_reference_videos: 1, max_reference_audios: 1 },
+    ] })
+    try {
+      vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ task_id: 'vid_1', status: 'processing' }))
+      const input = { model, prompt: 'waves', duration: 6, referenceImageDataUrls: ['image'],
+        referenceVideoDataUrls: ['clip'], referenceAudioDataUrls: ['sound'] }
+      await createCreatorVideo('test', input)
+      expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({
+        model, prompt: 'waves', seconds: 6, images: ['image'], videos: ['clip'], audios: ['sound'],
+      })
+      await expect(createCreatorVideo('test', { ...input, referenceAudioDataUrls: ['a', 'b'] })).rejects.toThrow('参考音频数量')
+      await expect(createCreatorVideo('test', { ...input, model: 'A-SD2.0' })).rejects.toThrow('不支持参考视频')
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      applySeedanceCatalog(null)
+    }
+  })
+
   it('sends Zhongheng Seedance tiers with uploaded references and only their sold lengths', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ task_id: 'vid_1', status: 'processing' }))
     const { createCreatorVideo } = await import('@/api/creator')

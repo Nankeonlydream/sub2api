@@ -239,9 +239,9 @@ type openAIVideosRelay struct {
 	UploadDataImages, ContentFromStatus bool
 	// Providers with a different upload envelope can supply their own uploader
 	// and use the authenticated content endpoint directly (including Range).
-	UploadImages   func(*OpenAIGatewayService, context.Context, *Account, string, string, []byte) ([]byte, error)
-	DirectContent  bool
-	StreamRedirect func(context.Context, *gin.Context, string) (bool, error)
+	UploadReferences func(*OpenAIGatewayService, context.Context, *Account, string, string, []byte) ([]byte, error)
+	DirectContent    bool
+	StreamRedirect   func(context.Context, *gin.Context, string) (bool, error)
 	// Path under /v1 (default /videos). Completed reports a billable finished
 	// task (default miniMaxH3StatusCompleted); State classifies status bodies
 	// for the settlement worker; RewriteClient edits JSON sent to clients.
@@ -482,8 +482,8 @@ func (s *OpenAIGatewayService) forwardOpenAIVideosRelay(ctx context.Context, c *
 				return nil, err
 			}
 		}
-		if relay.UploadImages != nil {
-			if body, err = relay.UploadImages(s, ctx, account, base, token, body); err != nil {
+		if relay.UploadReferences != nil {
+			if body, err = relay.UploadReferences(s, ctx, account, base, token, body); err != nil {
 				return nil, err
 			}
 		}

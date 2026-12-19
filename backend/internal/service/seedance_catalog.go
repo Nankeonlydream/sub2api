@@ -64,7 +64,7 @@ var seedanceCatalogAspectRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", 
 type SeedanceCatalogState struct {
 	Customized    bool                   `json:"customized"`
 	Entries       []SeedanceCatalogEntry `json:"entries"`
-	ZenVeoEntries []SeedanceCatalogEntry `json:"zenveo_entries,omitempty"`
+	ZenVeoEntries []ZenVeoCreatorEntry   `json:"zenveo_entries,omitempty"`
 }
 
 type seedanceCatalogSnapshot struct {

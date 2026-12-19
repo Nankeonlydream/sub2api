@@ -637,6 +637,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			cancelDiscard()
 		}
 		if err != nil {
+			if errors.Is(err, service.ErrZenVeoReferenceUpload) {
+				h.errorResponse(c, http.StatusBadGateway, "api_error", service.ErrZenVeoReferenceUpload.Error())
+				return
+			}
 			var validationErr *service.GrokMediaInputValidationError
 			if errors.As(err, &validationErr) {
 				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", validationErr.Error())

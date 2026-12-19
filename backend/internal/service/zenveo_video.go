@@ -57,11 +57,18 @@ func loadZenVeoVideoCatalog() ([]zenVeoVideoEntry, map[string]zenVeoVideoEntry) 
 	return catalog.Entries, models
 }
 
-func zenVeoSeedanceCatalogEntries() []SeedanceCatalogEntry {
+// ZenVeoCreatorEntry exposes reference limits without exposing the upstream route.
+type ZenVeoCreatorEntry struct {
+	SeedanceCatalogEntry
+	MaxReferenceVideos int `json:"max_reference_videos"`
+	MaxReferenceAudios int `json:"max_reference_audios"`
+}
+
+func zenVeoSeedanceCatalogEntries() []ZenVeoCreatorEntry {
 	catalog := currentZenVeo()
-	entries := make([]SeedanceCatalogEntry, 0, len(catalog.entries))
+	entries := make([]ZenVeoCreatorEntry, 0, len(catalog.entries))
 	for _, entry := range catalog.entries {
-		entries = append(entries, entry.SeedanceCatalogEntry)
+		entries = append(entries, ZenVeoCreatorEntry{entry.SeedanceCatalogEntry, entry.MaxReferenceVideos, entry.MaxReferenceAudios})
 	}
 	return entries
 }
@@ -172,7 +179,7 @@ var zenVeoVideoRelay = openAIVideosRelay{
 	Name: "ZenVeo", Capability: OpenAIEndpointCapabilitySeedanceVideo,
 	Create: SeedanceVideoEndpointCreate, Status: SeedanceVideoEndpointStatus, Content: SeedanceVideoEndpointContent,
 	TaskPrefix: "seedance-video:", AccountRequirementErrMsg: "ZenVeo video requires a DeepSeek API key account with the ZenVeo base URL",
-	PrepareCreate: prepareZenVeoVideoCreate, UploadImages: (*OpenAIGatewayService).uploadZenVeoDataImages,
+	PrepareCreate: prepareZenVeoVideoCreate, UploadReferences: (*OpenAIGatewayService).uploadZenVeoReferences,
 	DirectContent: true, RequireStatusID: true,
 	StreamRedirect: func(ctx context.Context, c *gin.Context, location string) (bool, error) {
 		return streamZenVeoContent(ctx, c, location, zenVeoMediaClient)
@@ -236,6 +243,7 @@ func parseZenVeoVideoFields(body []byte, entry zenVeoVideoEntry) (zenVeoVideoFie
 			return fields, fmt.Errorf("ZenVeo gateway does not support %s", field)
 		}
 	}
+	inlineBytes := 0
 	for _, media := range []struct {
 		name  string
 		limit int
@@ -262,8 +270,19 @@ func parseZenVeoVideoFields(body []byte, entry zenVeoVideoEntry) (zenVeoVideoFie
 					item = item.Get("url")
 				}
 				raw := strings.TrimSpace(item.String())
-				if item.Type != gjson.String || !(isPublicHTTPMediaURL(raw) || media.name == "images" && strings.HasPrefix(strings.ToLower(raw), "data:")) {
-					return fields, fmt.Errorf("ZenVeo %s requires direct HTTP(S) URLs or inline reference images", path)
+				if item.Type != gjson.String {
+					return fields, fmt.Errorf("invalid ZenVeo %s reference", media.name)
+				}
+				if strings.HasPrefix(raw, "data:") {
+					if !strings.HasPrefix(strings.ToLower(raw[:min(len(raw), 16)]), "data:"+strings.TrimSuffix(media.name, "s")+"/") {
+						return fields, fmt.Errorf("invalid ZenVeo %s reference type", media.name)
+					}
+					inlineBytes += len(raw)
+					if inlineBytes > (64<<20)+8192 {
+						return fields, fmt.Errorf("ZenVeo inline references exceed 48 MB")
+					}
+				} else if !isPublicHTTPMediaURL(raw) {
+					return fields, fmt.Errorf("ZenVeo %s requires direct HTTP(S) URLs or inline references", media.name)
 				}
 				*media.urls = append(*media.urls, raw)
 				if len(*media.urls) > media.limit {
@@ -320,36 +339,11 @@ func rewriteZenVeoVideoBody(body []byte) []byte {
 	return body
 }
 
-func (s *OpenAIGatewayService) uploadZenVeoDataImages(ctx context.Context, account *Account, base, token string, body []byte) ([]byte, error) {
-	decoder := &ImageResultUploader{maxDownloadBytes: 25 << 20} // gateway-side per-file cap
-	for i, image := range gjson.GetBytes(body, "images").Array() {
-		if !strings.HasPrefix(strings.ToLower(image.String()), "data:") {
-			continue
-		}
-		data, contentType, err := decoder.decodeImageDataURL(image.String())
-		if err != nil {
-			return nil, fmt.Errorf("invalid ZenVeo reference image: %w", err)
-		}
-		if !slices.Contains([]string{"image/png", "image/jpeg", "image/webp"}, contentType) || detectedImageContentType(data) != contentType {
-			return nil, fmt.Errorf("ZenVeo reference images must be PNG, JPEG or WebP")
-		}
-		raw, err := s.uploadZenVeoImage(ctx, account, base, token, contentType, data)
-		if err != nil {
-			return nil, err
-		}
-		body, err = sjson.SetBytes(body, fmt.Sprintf("images.%d", i), raw)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return body, nil
-}
-
-func (s *OpenAIGatewayService) uploadZenVeoImage(ctx context.Context, account *Account, base, token, contentType string, data []byte) (string, error) {
+func (s *OpenAIGatewayService) uploadZenVeoReference(ctx context.Context, account *Account, base, token, contentType, extension string, data []byte) (string, error) {
 	var form bytes.Buffer
 	writer := multipart.NewWriter(&form)
 	headers := textproto.MIMEHeader{}
-	headers.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="reference%s"`, imageExtension(contentType)))
+	headers.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="reference%s"`, extension))
 	headers.Set("Content-Type", contentType)
 	part, err := writer.CreatePart(headers)
 	if err != nil {
@@ -372,22 +366,22 @@ func (s *OpenAIGatewayService) uploadZenVeoImage(ctx context.Context, account *A
 	req.Header.Set("Accept", "application/json")
 	resp, err := s.httpUpstream.Do(req, relayAccountProxy(account), account.ID, account.Concurrency)
 	if err != nil {
-		return "", fmt.Errorf("ZenVeo reference image upload failed")
+		return "", fmt.Errorf("ZenVeo reference media upload failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("ZenVeo reference image upload failed (HTTP %d)", resp.StatusCode)
+		return "", fmt.Errorf("ZenVeo reference media upload failed (HTTP %d)", resp.StatusCode)
 	}
 	const maxBody = 1 << 20
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil || len(payload) > maxBody || !gjson.ValidBytes(payload) {
-		return "", fmt.Errorf("invalid ZenVeo reference image upload response")
+		return "", fmt.Errorf("invalid ZenVeo reference media upload response")
 	}
 	raw := gjson.GetBytes(payload, "url").String()
 	// The upload URL can be on the provider's CDN. It only goes back into the
 	// create JSON; neither this server nor the caller sends credentials there.
 	if !validMiniMaxH3OutputURL(raw) {
-		return "", fmt.Errorf("ZenVeo reference image upload returned an invalid URL")
+		return "", fmt.Errorf("ZenVeo reference media upload returned an invalid URL")
 	}
 	return raw, nil
 }

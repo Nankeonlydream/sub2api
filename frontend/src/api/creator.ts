@@ -108,6 +108,8 @@ export interface VideoGenerationInput {
   prompt: string
   imageDataUrl?: string
   referenceImageDataUrls?: string[]
+  referenceVideoDataUrls?: string[]
+  referenceAudioDataUrls?: string[]
   duration?: number
   aspectRatio?: string
   resolution?: string
@@ -580,7 +582,7 @@ function createRelayVideoPayload(input: VideoGenerationInput, tier: MiniMaxH3Tie
   const seedance = 'supportsUploadedReferences' in tier ? tier : null
   const ratios = tier.aspectRatios || MINIMAX_H3_ASPECT_RATIOS
   // Seedance text-only lines (0) are refused below; Muse's one image is a first frame.
-  const maxImages = seedance ? seedance.maxReferenceImages || MINIMAX_H3_MAX_REFERENCE_IMAGES : tier.maxReferenceImages
+  const maxImages = seedance && !isMuseVideoModel(input.model) ? seedance.maxReferenceImages : tier.maxReferenceImages || MINIMAX_H3_MAX_REFERENCE_IMAGES
   // Resolution comes from the model; fixed tiers take no duration field.
   const seconds = Math.round(Number(input.duration ?? tier.minSeconds))
   if (seconds < tier.minSeconds || seconds > tier.maxSeconds) {
@@ -610,6 +612,8 @@ function createRelayVideoPayload(input: VideoGenerationInput, tier: MiniMaxH3Tie
     ...(tier.minSeconds !== tier.maxSeconds ? { seconds } : {}),
     ...(input.aspectRatio && ratios.includes(input.aspectRatio) ? { aspect_ratio: input.aspectRatio } : {}),
     ...(images.length ? { images } : {}),
+    ...(input.referenceVideoDataUrls?.length ? { videos: input.referenceVideoDataUrls } : {}),
+    ...(input.referenceAudioDataUrls?.length ? { audios: input.referenceAudioDataUrls } : {}),
   }
 }
 
@@ -623,6 +627,15 @@ export async function createCreatorVideo(
   }
   const h3Tier = miniMaxH3Tier(input.model)
   const seedanceTier = seedanceVideoTier(input.model)
+  const videos = input.referenceVideoDataUrls?.length || 0
+  const audios = input.referenceAudioDataUrls?.length || 0
+  if (videos || audios) {
+    if (!seedanceTier || !input.model.toLowerCase().startsWith('zenveo-') || input.imageDataUrl) {
+      throw new Error('当前生成方式不支持参考视频或音频')
+    }
+    if (videos > (seedanceTier.maxReferenceVideos || 0)) throw new Error('参考视频数量超出当前模型上限')
+    if (audios > (seedanceTier.maxReferenceAudios || 0)) throw new Error('参考音频数量超出当前模型上限')
+  }
   const relayTier = h3Tier || seedanceTier
   const relayProvider = h3Tier ? 'MiniMax H3' : isMuseVideoModel(input.model) ? 'Muse' : isGrokRelayVideoModel(input.model) ? 'Grok' : 'Seedance'
   if (relayTier && input.imageDataUrl && !isMuseVideoModel(input.model)) {

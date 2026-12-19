@@ -4,8 +4,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -226,4 +228,63 @@ func TestZenVeoContentProxiesSignedVideoOnly(t *testing.T) {
 			require.Equal(t, tc.status == 200, res.VideoContentDelivered)
 		})
 	}
+}
+
+func TestZenVeoReferenceMediaRelay(t *testing.T) {
+	// Signatures from locally generated MP4 and WAV files.
+	const video = "data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAA2RtZGF0"
+	const audio = "data:audio/wav;base64,UklGRhaKAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAATElTVBoAAABJTkZP"
+	const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	const prefix = `{"model":"` + zenTestModel + `","prompt":"test","seconds":6,"images":["` + image + `"],`
+	body := []byte(prefix + `"videos":["` + video + `"],"audios":["` + audio + `"]}`)
+	up := &grokMediaContentUpstreamStub{responses: []*http.Response{
+		grokMediaContentStatusResponse(`{"url":"https://cdn.example/1"}`),
+		grokMediaContentStatusResponse(`{"url":"https://cdn.example/2"}`),
+		grokMediaContentStatusResponse(`{"url":"https://cdn.example/3"}`),
+		grokMediaContentStatusResponse(`{"id":"test","status":"queued"}`),
+	}}
+	send := func(payload []byte) error {
+		c, _ := grokMediaContentTestContext(http.MethodPost, "/v1/videos", nil)
+		svc := OpenAIGatewayService{httpUpstream: up}
+		_, err := svc.ForwardSeedanceVideo(context.Background(), c, zenTestAccount(), SeedanceVideoEndpointCreate, "", payload)
+		return err
+	}
+	require.NoError(t, send(body))
+	require.Len(t, up.requests, 4)
+	data, err := io.ReadAll(up.request.Body)
+	require.NoError(t, err)
+	for i, tt := range []struct{ field, mime, ext, url string }{
+		{"images", "image/png", ".png", "https://cdn.example/1"},
+		{"videos", "video/mp4", ".mp4", "https://cdn.example/2"},
+		{"audios", "audio/wav", ".wav", "https://cdn.example/3"},
+	} {
+		r := up.requests[i]
+		require.Equal(t, "/v1/media", r.URL.Path)
+		f, h, err := r.FormFile("file")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		require.Equal(t, "reference"+tt.ext, h.Filename)
+		require.Equal(t, tt.mime, h.Header.Get("Content-Type"))
+		require.Equal(t, tt.url, gjson.GetBytes(data, tt.field+".0").String())
+	}
+	require.NotContains(t, string(data), "base64")
+	up = &grokMediaContentUpstreamStub{}
+	for _, invalid := range []string{
+		`"audios":["` + video + `"]`,
+		`"videos":["data:video/mp4;base64,UklGRhaKAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAATElTVBoAAABJTkZP"]`,
+		`"audios":["data:audio/wav;base64,AAAA"]`,
+		`"videos":[` + strings.Repeat(`"https://cdn.example/1",`, 10) + `"https://cdn.example/2"]`,
+	} {
+		require.Error(t, send([]byte(prefix+invalid+"}")))
+		require.Empty(t, up.requests)
+	}
+	up.response = grokMediaContentStatusResponse(`{"error":"failed"}`)
+	require.ErrorIs(t, send(body), ErrZenVeoReferenceUpload)
+	require.Len(t, up.requests, 1)
+	require.Equal(t, "/v1/media", up.request.URL.Path)
+	entries, err := json.Marshal(CurrentSeedanceCatalog().ZenVeoEntries)
+	require.NoError(t, err)
+	require.NotContains(t, string(entries), "upstream_model")
+	require.Contains(t, string(entries), "max_reference_videos")
+	require.Contains(t, string(entries), "max_reference_audios")
 }

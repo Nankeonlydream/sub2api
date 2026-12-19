@@ -13,6 +13,8 @@ export interface SeedanceVideoTier {
   // False for text-only lines, which refuse reference images.
   supportsUploadedReferences: boolean
   maxReferenceImages: number
+  maxReferenceVideos?: number
+  maxReferenceAudios?: number
   label: string
   // User-facing name and one-line explanation of the upstream line, since the
   // same model is sold on several lines.
@@ -94,6 +96,8 @@ export interface SeedanceCatalogEntry {
   allowed_seconds?: number[]
   per_request: boolean
   max_reference_images: number
+  max_reference_videos?: number
+  max_reference_audios?: number
   // Empty or missing means the default 16:9, 9:16 and 1:1.
   aspect_ratios?: string[]
 }
@@ -106,6 +110,9 @@ export interface SeedanceCatalogState {
 
 export function seedanceEntryToTier(entry: SeedanceCatalogEntry): SeedanceVideoTier {
   const refs = Math.max(0, Number(entry.max_reference_images) || 0)
+  const zen = entry.model.toLowerCase().startsWith('zenveo-')
+  const videos = zen ? Math.max(0, Number(entry.max_reference_videos) || 0) : 0
+  const audios = zen ? Math.max(0, Number(entry.max_reference_audios) || 0) : 0
   return {
     resolution: entry.resolution,
     minSeconds: entry.min_seconds,
@@ -113,7 +120,8 @@ export function seedanceEntryToTier(entry: SeedanceCatalogEntry): SeedanceVideoT
     ...(entry.allowed_seconds?.length ? { allowedSeconds: [...entry.allowed_seconds] } : {}),
     perRequest: entry.per_request,
     aspectRatios: entry.aspect_ratios?.length ? [...entry.aspect_ratios] : ZHONGHENG_RATIOS,
-    supportsUploadedReferences: refs > 0,
+    supportsUploadedReferences: refs > 0 || videos > 0 || audios > 0,
+    ...(zen ? { maxReferenceVideos: videos, maxReferenceAudios: audios } : {}),
     maxReferenceImages: refs,
     label: entry.model.toLowerCase().startsWith('zenveo-') ? 'ZenVeo' : '纵横',
     name: entry.name || entry.model,
