@@ -18,6 +18,12 @@ RESOLUTIONS = {'480': '480p', '480p': '480p', '720': '720p', '720p': '720p',
 RESOLUTION_TOKEN = r'(480p|720p|768p?|1080p|2k|4k)'
 TIER = r'tier\("([^"\n]+)", u\("(video_count|video_seconds)"\) \* (\d+(?:\.\d+)?)\)'
 SELECTOR = r'u\("resolution"\) == "([^"\n]+)" \? '
+# Confirmed in the upstream video parameter picker for this one model. Keep
+# the override scoped to its exact upstream model ID because other lines may
+# support a different set of ratios.
+ASPECT_RATIO_OVERRIDES = {
+    '按条sd2.0-720': ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -101,7 +107,7 @@ def classify(row):
     image_limit, video_limit, audio_limit = [int(match[1]) if match else 0 for match in limits]
     if max(image_limit, video_limit, audio_limit) > 100:
         return None, '素材数量超过当前安全上限'
-    return {
+    entry = {
         'upstream_model': model,
         'model': 'zenveo-' + model.lower(),
         'name': model + ' · ZenVeo',
@@ -114,7 +120,11 @@ def classify(row):
         'max_reference_videos': video_limit,
         'max_reference_audios': audio_limit,
         'upstream_unit_price': rate[1],
-    }, None
+    }
+    ratios = ASPECT_RATIO_OVERRIDES.get(model.casefold())
+    if ratios:
+        entry['aspect_ratios'] = list(ratios)
+    return entry, None
 
 
 def snapshot(body):

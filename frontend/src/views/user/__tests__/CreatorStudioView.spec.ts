@@ -5712,6 +5712,43 @@ describe('CreatorStudioView', () => {
     expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe(clip)
   })
 
+  it('offers the confirmed ZenVeo Seedance ratios and sends the selected ratio', async () => {
+    const model = 'zenveo-按条sd2.0-720'
+    const sdGroup = { ...group, id: 7820, name: 'Seedance', description: '', platform: 'deepseek',
+      video_model_prices: { seedance: { [model]: 0.2 } } } as Group
+    const sdKey = { ...createdKey, id: 42, key: 'sk-zenveo-sd', group_id: sdGroup.id, group: sdGroup } as ApiKey
+    listGroups.mockResolvedValue([sdGroup])
+    listKeys.mockResolvedValue({ items: [sdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: model }])
+    getSeedanceCatalog.mockResolvedValue({ customized: false, entries: [], zenveo_entries: [{
+      model, name: '按条sd2.0-720 · ZenVeo', note: 'ZenVeo', resolution: '720p',
+      min_seconds: 5, max_seconds: 15, per_request: true, max_reference_images: 9,
+      aspect_ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+    }] })
+    const { applySeedanceCatalog } = await import('@/utils/seedanceVideo')
+    onTestFinished(() => applySeedanceCatalog(null))
+
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await wrapper.findAll('.mode-option')[1].trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.video-capability-switch button').find(button => button.text() === 'Seedance')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe(model)
+
+    await wrapper.get('#video-params').trigger('click')
+    const dialog = videoParamsDialog(wrapper)
+    expect(dialog.findAll('.image-ratio-grid button').map(button => button.attributes('data-ratio')))
+      .toEqual(['1:1', '16:9', '9:16', '4:3', '3:4', '21:9'])
+    await dialog.get('.image-ratio-grid button[data-ratio="21:9"]').trigger('click')
+    await dialog.get('.image-size-confirm').trigger('click')
+    await wrapper.get<HTMLTextAreaElement>('#creator-prompt').setValue('海面上空的航拍镜头')
+    await wrapper.get('.generate-button').trigger('click')
+    await flushPromises()
+    expect(createVideo).toHaveBeenCalledWith(sdKey.key, expect.objectContaining({ model, aspectRatio: '21:9' }))
+    wrapper.unmount()
+  })
+
   it('lists priced Seedance lines in catalog order with a line hint', async () => {
     const sdGroup = { ...group, id: 7800, name: 'Seedance', description: '', platform: 'deepseek', video_model_prices: { seedance: { '00sd2.0': 1.5, 'ttsedanco2.0-720': 0.345 } } } as Group
     const textGroup = { ...group, id: 7801, name: 'DeepSeek 文本', description: '', platform: 'deepseek' } as Group

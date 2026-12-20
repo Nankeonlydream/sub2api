@@ -116,6 +116,30 @@ func TestZenVeoCatalogPricesAndLimits(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestZenVeoAspectRatioOverrideIsScopedAndForwarded(t *testing.T) {
+	const model = "zenveo-按条sd2.0-720"
+	const upstreamModel = "按条sd2.0-720"
+	var entry *SeedanceCatalogEntry
+	for i := range zenVeoVideoEntries {
+		if zenVeoVideoEntries[i].Model == model {
+			entry = &zenVeoVideoEntries[i].SeedanceCatalogEntry
+			break
+		}
+	}
+	require.NotNil(t, entry)
+	require.Equal(t, []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}, entry.AspectRatios)
+
+	account := seedanceVideoTestAccount(model)
+	account.Credentials["base_url"] = "https://zenveo.vip/v1/"
+	account.Credentials["model_mapping"] = map[string]any{model: upstreamModel}
+	result := &OpenAIForwardResult{}
+	body, err := prepareZenVeoVideoCreate(account, []byte(`{"model":"zenveo-按条sd2.0-720","prompt":"waves","duration":5,"aspect_ratio":"21:9"}`), result)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"按条sd2.0-720","prompt":"waves","seconds":5,"ratio":"21:9","resolution":"720p"}`, string(body))
+	require.Equal(t, model, result.BillingModel)
+	require.Equal(t, upstreamModel, result.UpstreamModel)
+}
+
 func TestZenVeoStatusContentAndSettlement(t *testing.T) {
 	a := zenTestAccount()
 	up := &grokMediaContentUpstreamStub{}
