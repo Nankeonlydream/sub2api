@@ -1536,6 +1536,16 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		ctx = withOpenAITransportRoute(ctx, "http", "native", fallbackReason, fallbackReason)
 	}
 
+	// Apply only at the native HTTP boundary. Other protocols, OAuth identity,
+	// passthrough and the original client body keep their own cache semantics.
+	var generatedPromptKey string
+	if !compatMessagesBridge && !imageIntent && !isCompactRequest && !openAIAgentRecoveryBound(ctx) {
+		body, generatedPromptKey = addConversationPromptKey(ctx, account, upstreamModel, body)
+		if generatedPromptKey != "" {
+			requestView, reqBody = newOpenAIRequestView(body), nil
+		}
+	}
+
 	reasoningEffort := extractOpenAIReasoningEffortFromView(requestView, upstreamModel, billingModel, originalModel)
 	// 国产模型默认 effort 补充：此处 reqModel 已被 mapping 重写为 billingModel。
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, reqModel)
@@ -1768,6 +1778,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			quotaRejected := errorBodyComplete && openAIAgentQuotaFailoverAllowed(ctx, account, resp.StatusCode, respBody)
 			if openAIAgentRecoveryPreservesHistory(ctx) && !quotaRejected {
 				return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
+			}
+			if generatedPromptKey != "" && errorBodyComplete && rejectedConversationPromptKey(resp.StatusCode, respBody) &&
+				gjson.GetBytes(body, "prompt_cache_key").String() == generatedPromptKey && ctx.Err() == nil && !openAIStreamClientOutputStarted(c, false) {
+				if retryBody, removeErr := sjson.DeleteBytes(body, "prompt_cache_key"); removeErr == nil && rejectedFieldRetryState.Allow(retryBody) {
+					body, generatedPromptKey = retryBody, ""
+					requestView, reqBody = newOpenAIRequestView(body), nil
+					continue
+				}
 			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize rejected Responses field retry body: %w", retryErr)

@@ -112,6 +112,7 @@ func openAIWSReplayToolsPortable(tools gjson.Result) bool {
 // OpenAIWSSSEQuotaRejectedReason identifies only the certified HTTP acceleration retry.
 const OpenAIWSSSEQuotaRejectedReason GatewayFailureReason = "openai_http_ws_quota_rejected"
 
+type conversationSourceValidKey struct{}
 type openAIWSHandshakeReplayKey struct{}
 type openAIWSHandshakeClientSourceKey struct{}
 type openAIWSFullHistoryClientSourceKey struct{}
@@ -121,8 +122,8 @@ type openAIWSFullHistoryClientSourceKey struct{}
 // No request body is retained in Gin or placed in a public header.
 func PreserveOpenAIWSHandshakeClientSource(c *gin.Context, raw []byte) {
 	if c != nil && c.Request != nil {
-		handshake, fullHistory := openAIWSClientSourcePortability(raw)
-		ctx := c.Request.Context()
+		handshake, fullHistory, valid := analyzeOpenAIClientSource(raw)
+		ctx := context.WithValue(c.Request.Context(), conversationSourceValidKey{}, valid)
 		c.Request = c.Request.WithContext(context.WithValue(ctx, openAIWSHandshakeClientSourceKey{}, handshake))
 		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), openAIWSFullHistoryClientSourceKey{}, fullHistory))
 	}
@@ -132,11 +133,16 @@ func PreserveOpenAIWSHandshakeClientSource(c *gin.Context, raw []byte) {
 // Nothing is cached across calls or retained in context except the two bools.
 // Any rewritten body must enter the byte predicates again, including at send.
 func openAIWSClientSourcePortability(raw []byte) (handshake, fullHistory bool) {
+	handshake, fullHistory, _ = analyzeOpenAIClientSource(raw)
+	return handshake, fullHistory
+}
+
+func analyzeOpenAIClientSource(raw []byte) (handshake, fullHistory, valid bool) {
 	if !openAIEncryptedJSONUnambiguous(raw) {
-		return false, false
+		return false, false, false
 	}
 	root := gjson.ParseBytes(raw)
-	return openAIWSHandshakeRootPortable(root), openAIWSFullHistoryRootPortable(root)
+	return openAIWSHandshakeRootPortable(root), openAIWSFullHistoryRootPortable(root), root.IsObject()
 }
 
 // Capture this before any account projection or history normalization. Both

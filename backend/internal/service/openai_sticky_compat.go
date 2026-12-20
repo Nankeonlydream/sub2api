@@ -259,7 +259,7 @@ func (s *OpenAIGatewayService) setStickySessionAccountIDIfUnchanged(ctx context.
 }
 
 func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, groupID *int64, sessionHash string, ttl time.Duration) error {
-	if s == nil || s.cache == nil {
+	if s == nil || s.cache == nil || conversationPreferenceDiffers(ctx, groupID, sessionHash) {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)
@@ -280,7 +280,7 @@ func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, grou
 }
 
 func (s *OpenAIGatewayService) deleteStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) error {
-	if s == nil || s.cache == nil {
+	if s == nil || s.cache == nil || conversationPreferenceDiffers(ctx, groupID, sessionHash) {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)

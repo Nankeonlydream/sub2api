@@ -1189,6 +1189,24 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
+	var recovery service.OpenAISessionRecoveryTurn
+	var affinity service.OpenAIConversationAffinity
+	if requestPlatform == service.PlatformOpenAI && reqStream && isBareOpenAIResponsesPath(c) &&
+		!needsResponses && !imageIntent && !videoRead && !omittedEncryptedHistory {
+		recovery = h.gatewayService.PrepareResponsesSessionRecovery(c, apiKey, sessionHashBody, forwardBody, reqModel)
+		if recovery.PauseSeconds > 0 {
+			reqLog.Warn("openai.session_repeated_rejection", zap.Int("retry_after_seconds", recovery.PauseSeconds))
+			c.Header("Retry-After", strconv.Itoa(recovery.PauseSeconds))
+			h.handleStreamingAwareErrorWithCode(c, http.StatusForbidden, "permission_error", "repeated_upstream_rejection",
+				"The upstream repeatedly refused this request in this conversation. This duplicate was not sent. Check access with your administrator before retrying.", streamStarted, false)
+			return
+		}
+	}
+	if requestPlatform == service.PlatformOpenAI && isBareOpenAIResponsesPath(c) &&
+		!needsResponses && !imageIntent && !videoRead && !omittedEncryptedHistory && previousResponseID == "" {
+		affinity = h.gatewayService.PrepareConversationAffinity(c, apiKey, sessionHashBody, reqModel)
+	}
+
 	// composite 账号池 per-attempt 平台策略状态：被配额/渠道限制拒绝的平台记入
 	// deniedPlatforms，重选时以 filtered candidate ctx 传 selector 做整平台 mask；
 	// 原请求 ctx 的候选池 immutable，不把选中账号写回。非池请求恒不生效。
@@ -1219,6 +1237,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// capability this route requires at send time, not by the abstract
 		// scheduler capability above.
 		selectionCtx, _ := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
+		if !upstreamAttempted && !omittedEncryptedHistory && len(failedAccountIDs) == 0 {
+			selectionCtx = affinity.SelectionContext(recovery.SelectionContext(selectionCtx))
+		}
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			service.WithOpenAIConnectionCapabilityForRequest(selectionCtx, c),
 			apiKey.GroupID,
@@ -1481,6 +1502,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 
+		if recovery.AvoidAccountID > 0 && !upstreamAttempted && !omittedEncryptedHistory && len(failedAccountIDs) == 0 {
+			reqLog.Info("openai.session_recovery_selection",
+				zap.Int64("previous_account_id", recovery.AvoidAccountID), zap.Int64("account_id", account.ID),
+				zap.Bool("switched", recovery.AvoidAccountID != account.ID))
+		}
 		// Omission is only allowed before this request has attempted any forward.
 		upstreamAttempted = true
 		// Forward request
@@ -1525,11 +1551,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
 			}
+			if !omittedEncryptedHistory {
+				forwardCtx = affinity.ForwardContext(forwardCtx)
+			}
 			return h.gatewayService.Forward(rpmAdmission.forwardContext(forwardCtx, account), c, account, attemptBody)
 		}()
 		if videoSlotErr != nil {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
 			return
+		}
+		if reason := recovery.Observe(c, account, sessionHashBody, result, err); reason != "" {
+			reqLog.Warn("openai.session_repeated_failure", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 		}
 		if service.IsUpstreamModerationDenied(err) {
 			return
@@ -1783,6 +1815,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
 		}
 
+		if err == nil && !omittedEncryptedHistory {
+			h.gatewayService.RememberConversationAccount(c, affinity, account, result)
+		}
 		h.gatewayService.ObserveGroupAntiDistillationUsage(c.Request.Context(), apiKey, account, result, time.Time{}, sessionHashBody)
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。

@@ -1363,6 +1363,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	if openAIStickyBindingSnapshotFromContext(ctx, groupID, sessionHash) == nil {
 		ctx = withOpenAIStickyBindingSnapshot(ctx, groupID, sessionHash, stickyAccountID, stickyReadErr == nil || errors.Is(stickyReadErr, ErrStickySessionNotFound))
 	}
+	if platform == PlatformOpenAI {
+		stickyAccountID = conversationPreferredAccount(ctx, groupID, stickyAccountID)
+	}
 	// The scheduler wrapper may reject a candidate after slot acquisition. Do
 	// not publish that candidate: its write would make the final account conflict
 	// with this selection's original CAS snapshot. Slot release stays with the caller.

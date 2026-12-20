@@ -543,6 +543,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				sendErrorEvent("incomplete_response", "Upstream stream ended before completion")
 			}
 			if openAIStreamClientOutputStarted(c, clientOutputStarted) && !clientDisconnected {
+				c.Set(sessionStreamFailureKey, sessionStreamInterrupted)
 				s.recordOpenAIProxyStreamDisconnect(account, errors.New("stream ended before terminal event"), upstreamRequestID, resp)
 			}
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete: missing terminal event")
@@ -634,6 +635,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if clientDisconnected {
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", scanErr), true
 		}
+		c.Set(sessionStreamFailureKey, sessionStreamInterrupted)
 		s.recordOpenAIProxyStreamDisconnect(account, scanErr, upstreamRequestID, resp)
 		code, message := classifyOpenAIUpstreamStreamReadError(scanErr)
 		sendErrorEvent(code, message)

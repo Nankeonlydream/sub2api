@@ -57,7 +57,8 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	account *Account,
 	input anthropicPassthroughForwardInput,
 ) (*ForwardResult, error) {
-	if c != nil && c.Writer.Written() {
+	compat := s.ClaudePassthroughKeepalive(input.RequestStream)
+	if c != nil && c.Writer.Written() && !(compat && ClaudeOnlyHeartbeats(c)) {
 		return nil, errors.New("cannot begin Anthropic payload passthrough after response commitment")
 	}
 	// Revalidate gateway protocol identity before sending, as on the legacy path.
@@ -110,14 +111,16 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		readCtx = attempt
 		req = req.WithContext(readCtx)
 	}
-	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+	resp, err := s.doClaudeUpstreamWithHeaderWaitKeepalive(c, compat, req, proxyURL, account, s.tlsFPProfileService.ResolveTLSProfile(account))
 	s.rateLimitService.observeQualityResponse(req.Context(), account, resp, err)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		// The handler must terminate without inventing a frame or replaying a POST.
-		if c != nil && !c.Writer.Written() {
+		// Never replay a POST. Only compatibility mode can have committed SSE here.
+		if compat && ClaudeOnlyHeartbeats(c) {
+			writeClaudePassthroughFailure(c, http.StatusBadGateway)
+		} else if c != nil && !c.Writer.Written() {
 			c.Status(http.StatusBadGateway)
 			c.Writer.WriteHeaderNow()
 		}
@@ -128,7 +131,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		return nil, errors.New("anthropic passthrough transport failed")
 	}
 	if resp == nil || resp.Body == nil {
-		if c != nil && !c.Writer.Written() {
+		if compat && ClaudeOnlyHeartbeats(c) {
+			writeClaudePassthroughFailure(c, http.StatusBadGateway)
+		} else if c != nil && !c.Writer.Written() {
 			c.Status(http.StatusBadGateway)
 			c.Writer.WriteHeaderNow()
 		}

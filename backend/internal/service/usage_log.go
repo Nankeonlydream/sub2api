@@ -162,6 +162,8 @@ type UsageLog struct {
 	OutputTokens        int
 	CacheCreationTokens int
 	CacheReadTokens     int
+	// nil for historical records and routes without cache counter tracking.
+	CacheReadKnown *bool
 
 	CacheCreation5mTokens  int `gorm:"column:cache_creation_5m_tokens"`
 	CacheCreation1hTokens  int `gorm:"column:cache_creation_1h_tokens"`

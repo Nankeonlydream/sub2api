@@ -37,7 +37,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 	}
 
 	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
+	c.Header("Cache-Control", "no-cache, no-transform")
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
 	if v := resp.Header.Get("x-amzn-requestid"); v != "" {
@@ -90,10 +90,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 	}()
 	defer close(done)
 
-	streamInterval := time.Duration(0)
-	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
-		streamInterval = time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
-	}
+	streamInterval := claudeStreamIdleTimeout(c, s.cfg)
 	var intervalTicker *time.Ticker
 	if streamInterval > 0 {
 		intervalTicker = time.NewTicker(streamInterval)
@@ -104,8 +101,26 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 		intervalCh = intervalTicker.C
 	}
 
+	var beat <-chan time.Time
+	lastSent := time.Now()
+	if s.cfg != nil && s.cfg.Gateway.StreamKeepaliveInterval > 0 {
+		ticker := time.NewTicker(time.Duration(s.cfg.Gateway.StreamKeepaliveInterval) * time.Second)
+		defer ticker.Stop()
+		beat = ticker.C
+	}
 	for {
 		select {
+		case <-beat:
+			if clientDisconnected || ctx.Err() != nil {
+				beat = nil
+				continue
+			}
+			if time.Since(lastSent) >= time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second {
+				if err := writeClaudeHeartbeat(c); err != nil {
+					clientDisconnected = true
+					beat = nil
+				}
+			}
 		case ev, ok := <-events:
 			if !ok {
 				if !clientDisconnected {
@@ -157,6 +172,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 					logger.LegacyPrintf("service.gateway", "[Bedrock] Client disconnected during streaming, continue draining for usage: account=%d", account.ID)
 				} else {
 					flusher.Flush()
+					lastSent = time.Now()
 				}
 			}
 

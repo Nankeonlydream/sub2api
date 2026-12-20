@@ -2166,6 +2166,7 @@ export interface UsageLog {
   output_tokens: number
   cache_creation_tokens: number
   cache_read_tokens: number
+  cache_read_known?: boolean | null
   cache_creation_5m_tokens: number
   cache_creation_1h_tokens: number
   cache_creation_30m_tokens?: number

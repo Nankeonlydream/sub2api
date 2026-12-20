@@ -3637,3 +3637,34 @@ func TestOpenAIGatewayServiceRecordUsage_APIKeyCodexRelayOptInPreservesFreeOpenA
 		require.InDelta(t, flexCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
 	})
 }
+
+func TestOpenAIGatewayServiceRecordUsage_CacheReadKnown(t *testing.T) {
+	for _, tc := range []struct {
+		name, details string
+		read          int
+		known         bool
+	}{
+		{"omitted", "", 0, false},
+		{"null", `,"input_tokens_details":{"cached_tokens":null}`, 0, false},
+		{"zero", `,"input_tokens_details":{"cached_tokens":0}`, 0, true},
+		{"hit", `,"input_tokens_details":{"cached_tokens":166784}`, 166784, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &openAIRecordUsageLogRepoStub{inserted: true}
+			svc := newOpenAIRecordUsageServiceForTest(repo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, &openAIUserGroupRateRepoStub{})
+			var usage OpenAIUsage
+			svc.parseSSEUsage(`{"type":"response.completed","response":{"usage":{"input_tokens":167303,"output_tokens":1492`+tc.details+`}}}`, &usage)
+			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{RequestID: "resp_cache", Model: "gpt-5.1", Stream: true, Usage: usage},
+				APIKey: &APIKey{ID: 1002, Group: &Group{RateMultiplier: 1}},
+				User:   &User{ID: 2002}, Account: &Account{ID: 3002, Platform: PlatformOpenAI},
+				InboundEndpoint: "/v1/responses", UpstreamEndpoint: "/v1/responses",
+			})
+			require.NoError(t, err)
+			require.NotNil(t, repo.lastLog)
+			require.Equal(t, &tc.known, repo.lastLog.CacheReadKnown)
+			require.Equal(t, tc.read, repo.lastLog.CacheReadTokens)
+			require.Equal(t, 167303-tc.read, repo.lastLog.InputTokens)
+		})
+	}
+}

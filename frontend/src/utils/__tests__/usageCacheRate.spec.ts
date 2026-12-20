@@ -38,6 +38,15 @@ describe('usageCacheRate', () => {
     expect(formatUsageCacheRate(row)).toBe('0%')
   })
 
+  it('distinguishes unavailable counters from explicit zero and legacy records', () => {
+    const row = { input_tokens: 167_303, cache_read_tokens: 0 }
+    expect(formatUsageCacheRate({ ...row, cache_read_known: false })).toBeNull()
+    expect(formatUsageCacheRate({ input_tokens: 2_616, cache_read_tokens: 166_784, cache_read_known: false })).toBe('98.5%')
+    expect(formatUsageCacheRate({ ...row, cache_read_known: true })).toBe('0%')
+    expect(formatUsageCacheRate({ ...row, cache_read_known: null })).toBe('0%')
+    expect(formatUsageCacheRate({ input_tokens: 2_616, cache_read_tokens: 166_784, cache_read_known: true })).toBe('98.5%')
+  })
+
   it('shows 100% when the whole prompt was read from cache', () => {
     expect(formatUsageCacheRate({ input_tokens: 0, cache_read_tokens: 173_306, cache_creation_tokens: 0 })).toBe('100%')
   })

@@ -511,6 +511,8 @@ export default {
     latencyTps: 'Avg TPS',
     latencyTpsHint: 'Average TPS = output tokens ÷ total duration (seconds). Includes waiting time and any reasoning tokens reported in output usage; not model generation speed.',
     latencyCacheRate: 'Cache rate',
+    cacheRateUnknown: 'Unknown',
+    cacheRateUnknownHint: 'The upstream cache read count could not be verified for this request.',
     latencyCacheRateHint: 'Cache rate = cache read {read} ÷ (input {input} + cache read {read} + cache write {write}). Same definition as channel monitor and the usage trend.',
     time: 'Time',
     ws: 'WS',

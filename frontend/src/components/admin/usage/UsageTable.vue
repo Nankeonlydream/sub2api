@@ -290,7 +290,12 @@
                 class="col-start-3 row-start-4 font-medium tabular-nums text-emerald-600 dark:text-emerald-400"
                 :title="cacheRateTitle(row)"
               >{{ formatUsageCacheRate(row) }}</span>
-              <span v-else data-testid="latency-cache-rate" class="col-start-3 row-start-4 text-gray-400 dark:text-gray-500">-</span>
+              <span
+                v-else
+                data-testid="latency-cache-rate"
+                class="col-start-3 row-start-4 text-gray-400 dark:text-gray-500"
+                :title="row.cache_read_known === false ? t('usage.cacheRateUnknownHint') : undefined"
+              >{{ row.cache_read_known === false ? t('usage.cacheRateUnknown') : '-' }}</span>
             </template>
           </div>
         </template>
@@ -896,7 +901,7 @@ const cacheRateBarStyle = (row: AdminUsageLog): Record<string, string> | undefin
   const first = LATENCY_BAR_COLORS[severity.first]
   const duration = LATENCY_BAR_COLORS[severity.duration]
   const tps = LATENCY_BAR_COLORS[severity.tps]
-  const cache = LATENCY_BAR_COLORS.good
+  const cache = row.cache_read_known === false && !row.cache_read_tokens ? '#9ca3af' : LATENCY_BAR_COLORS.good
   return {
     backgroundImage: `linear-gradient(to bottom, ${first} 22.5%, ${duration} 37.5%, ${tps} 52.5%, ${tps} 75%, ${cache} 75%, ${cache} 100%)`,
   }

@@ -80,6 +80,8 @@ const messages: Record<string, string> = {
   'usage.latencyTps': 'Avg TPS',
   'usage.latencyCacheRate': 'Cache rate',
   'usage.latencyCacheRateHint': 'cache rate hint',
+  'usage.cacheRateUnknown': 'Unknown',
+  'usage.cacheRateUnknownHint': 'unknown cache hint',
   'admin.usage.userDeletedBadge': 'Deleted',
   'usage.costDetails': 'Cost Breakdown',
   'admin.usage.inputCost': 'Input Cost',
@@ -1338,9 +1340,13 @@ describe('admin UsageTable latency TPS', () => {
     const wrapper = mountLatency([
       { request_id: 'req-cache-hit', input_tokens: 4_057, cache_read_tokens: 278_272, cache_creation_tokens: 4, output_tokens: 101, duration_ms: 345, first_token_ms: 12 },
       { request_id: 'req-cache-miss', input_tokens: 1_200, cache_read_tokens: 0, cache_creation_tokens: 0, output_tokens: 20, duration_ms: 1_000, first_token_ms: 100 },
+      { request_id: 'req-cache-unknown', input_tokens: 167_303, cache_read_tokens: 0, cache_read_known: false },
       { request_id: 'req-cache-empty', input_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, output_tokens: 20, duration_ms: 1_000, first_token_ms: 100 },
     ])
 
+    const unknown = wrapper.find('[data-row="req-cache-unknown"] [data-testid="latency-cache-rate"]')
+    expect(unknown.text()).toBe('Unknown')
+    expect(unknown.attributes('title')).toBe('unknown cache hint')
     const hit = wrapper.find('[data-row="req-cache-hit"] [data-testid="latency-cache-rate"]')
     expect(wrapper.text()).toContain('Cache rate')
     expect(hit.text()).toBe('98.6%')

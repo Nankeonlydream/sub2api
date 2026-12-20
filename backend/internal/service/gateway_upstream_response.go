@@ -491,7 +491,7 @@ func handleAnthropicRequestTooLarge(c *gin.Context, resp *http.Response) (*Forwa
 	MarkOpsRequestScopedError(c, "request_too_large")
 	MarkResponseCommitted(c)
 	payload := `{"type":"error","error":{"type":"request_too_large","message":` + strconv.Quote(anthropicRequestTooLargeMessage) + `}}`
-	if !c.Writer.Written() {
+	if !c.Writer.Written() || ClaudeJSONCommitted(c) {
 		c.Data(http.StatusRequestEntityTooLarge, "application/json", []byte(payload))
 		return nil, errAnthropicRequestTooLarge
 	}
@@ -954,7 +954,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 		// 设置SSE响应头
 		c.Header("Content-Type", "text/event-stream")
-		c.Header("Cache-Control", "no-cache")
+		c.Header("Cache-Control", "no-cache, no-transform")
 		c.Header("Connection", "keep-alive")
 		c.Header("X-Accel-Buffering", "no")
 
@@ -1010,10 +1010,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}(scanBuf)
 	defer close(done)
 
-	streamInterval := time.Duration(0)
-	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
-		streamInterval = time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
-	}
+	streamInterval := claudeStreamIdleTimeout(c, s.cfg)
 	// 仅监控上游数据间隔超时，避免下游写入阻塞导致误判
 	var intervalTicker *time.Ticker
 	if streamInterval > 0 {
@@ -1552,7 +1549,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				}
 			}
 			prepareHeaders()
-			if _, werr := fmt.Fprint(w, keepaliveBlock); werr != nil {
+			n, werr := fmt.Fprint(w, keepaliveBlock)
+			recordOpenAIStreamKeepaliveBytes(c, n)
+			if werr != nil {
 				return clientGone(werr)
 			}
 			if err := FlushGatewayResponse(w); err != nil {

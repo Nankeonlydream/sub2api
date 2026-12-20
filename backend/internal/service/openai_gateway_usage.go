@@ -567,6 +567,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		ImageSizeBreakdown:       imageSizeBreakdown,
 		NativeCompactionV2:       input.NativeCompactionV2,
 	}
+	// Only annotate text Responses usage. Missing evidence must not change
+	// token buckets, pricing, or the historical records of other protocols.
+	if account.Platform == PlatformOpenAI && strings.TrimSpace(input.UpstreamEndpoint) == openAIResponsesUpstreamEndpoint &&
+		result.Usage.InputTokens > 0 && !result.ImageEndpoint && result.ImageCount == 0 && result.VideoCount == 0 &&
+		result.AudioUsage == nil && !result.Usage.cacheReadMediaObserved && result.Usage.ImageInputTokens == 0 && result.Usage.ImageOutputTokens == 0 {
+		known := result.Usage.CacheReadKnown
+		usageLog.CacheReadKnown = &known
+	}
 	isVideoUsage := isGrokVideoUsageResult(result, billingModels)
 	if isVideoUsage {
 		usageLog.VideoCount = result.VideoCount
@@ -713,7 +721,6 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		input.relaySettlement.Event = UsageBillingEvent{Version: 1, Command: *cmd, Usage: *usageLog}
 		return nil
 	}
-
 
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
 		Cost:                       cost,

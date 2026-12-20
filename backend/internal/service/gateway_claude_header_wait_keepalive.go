@@ -75,6 +75,9 @@ func (w *claudeHeaderWaitWriter) WriteHeader(status int) {
 		w.errorStatus = status
 		return
 	}
+	if status == http.StatusOK && strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream") {
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
@@ -189,6 +192,18 @@ func GatewayKeepaliveAdjustedWrittenSize(c *gin.Context) int {
 // doClaudeUpstreamWithHeaderWaitKeepalive 发送 Claude 上游请求；流式请求等待
 // 响应头期间向下游发心跳，返回前停止并与心跳 goroutine 同步。
 func (s *GatewayService) doClaudeUpstreamWithHeaderWaitKeepalive(c *gin.Context, stream bool, req *http.Request, proxyURL string, account *Account, profile *tlsfingerprint.Profile) (*http.Response, error) {
+	if !stream && c != nil && account.Platform == PlatformAnthropic && account.Type == AccountTypeAPIKey && !account.IsAnthropicAPIKeyPassthroughEnabled() {
+		if w, ok := c.Writer.(*claudeJSONWriter); ok {
+			deleteHeaderAllForms(req.Header, "accept-encoding")
+			req.Header.Set("Accept-Encoding", "identity")
+			defer w.wait()()
+			resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, profile)
+			if err == nil && resp != nil && resp.Body != nil {
+				resp.Body = &claudeJSONBody{ReadCloser: resp.Body, writer: w}
+			}
+			return resp, err
+		}
+	}
 	stop := s.startClaudeHeaderWaitKeepalive(c, stream)
 	defer stop()
 	return s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, profile)

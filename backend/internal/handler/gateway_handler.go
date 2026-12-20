@@ -127,6 +127,7 @@ func NewGatewayHandler(
 // Messages handles Claude API compatible messages endpoint
 // POST /v1/messages
 func (h *GatewayHandler) Messages(c *gin.Context) {
+	messagesStarted := time.Now()
 	// 从context获取apiKey和user（ApiKeyAuth中间件已设置）
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok {
@@ -282,6 +283,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	// Track if we've started streaming (for error handling)
 	streamStarted := false
+	if !reqStream {
+		defer h.gatewayService.WrapClaudeMessagesJSON(c, reqModel, messagesStarted)()
+	}
 	var restoreClaudeHeaderWait func()
 	defer func() {
 		if restoreClaudeHeaderWait != nil {
@@ -299,8 +303,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	// Before selection, suppress pings only when every authorized candidate is
 	// explicitly opted in. Mixed/unknown sets retain live compatibility timing.
+	payloadPing := h.gatewayService.ClaudePassthroughKeepalive(reqStream)
 	userQueueStream := reqStream
-	if reqStream && h.concurrencyHelper.pingInterval > 0 && h.gatewayService.MessagesAdmissionWithoutPings(c.Request.Context(), apiKey.GroupID, reqModel) {
+	if reqStream && !payloadPing && h.concurrencyHelper.pingInterval > 0 && h.gatewayService.MessagesAdmissionWithoutPings(c.Request.Context(), apiKey.GroupID, reqModel) {
 		userQueueStream = false
 	}
 	// 非流式：客户端断开后继续等上游跑完并计费，期间保持并发名额（见 prepareNonStreamDisconnectDrain）
@@ -1025,7 +1030,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					account.ID,
 					selection.WaitPlan.MaxConcurrency,
 					selection.WaitPlan.Timeout,
-					reqStream && !truePassthrough,
+					reqStream && (!truePassthrough || payloadPing),
 					&streamStarted,
 				)
 				if err != nil {
@@ -1079,7 +1084,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 串行模式：获取锁 + RPM 延迟 + 释放（当前行为不变）
 				baseRPM := account.GetBaseRPM()
 				release, qErr := h.userMsgQueueHelper.AcquireWithWait(
-					c, account.ID, baseRPM, reqStream && !truePassthrough, &streamStarted,
+					c, account.ID, baseRPM, reqStream && (!truePassthrough || payloadPing), &streamStarted,
 					h.cfg.Gateway.UserMessageQueue.WaitTimeout(),
 					reqLog,
 				)
@@ -1097,7 +1102,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 软性限速：仅施加 RPM 自适应延迟，不阻塞并发
 				baseRPM := account.GetBaseRPM()
 				if tErr := h.userMsgQueueHelper.ThrottleWithPing(
-					c, account.ID, baseRPM, reqStream && !truePassthrough, &streamStarted,
+					c, account.ID, baseRPM, reqStream && (!truePassthrough || payloadPing), &streamStarted,
 					h.cfg.Gateway.UserMessageQueue.WaitTimeout(),
 					reqLog,
 				); tErr != nil {
@@ -1192,7 +1197,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				requestCtx = compositePoolAttemptContext(requestCtx, account)
 			}
 			canCrossFamilyDispatch := compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey)
-			if truePassthrough && c.Writer.Written() {
+			if truePassthrough && c.Writer.Written() && !(payloadPing && service.ClaudeOnlyHeartbeats(c)) {
 				if queueRelease != nil {
 					queueRelease()
 				}
@@ -2423,7 +2428,7 @@ func (h *GatewayHandler) handleStreamingAwareError(c *gin.Context, status int, e
 }
 
 func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, status int, errType, code, message string, streamStarted bool) {
-	if streamStarted {
+	if streamStarted && !service.ClaudeJSONCommitted(c) {
 		// 响应状态码已固化为 200（ping/部分数据已 flush），错误只能就地以 SSE 帧回传。
 		// 标记本次流内错误，供 ops_error_logger 补记——否则该中间件按 status>=400 采集，
 		// 这类挂在 200 流上的失败（如并发限流回退）不会进错误看板。

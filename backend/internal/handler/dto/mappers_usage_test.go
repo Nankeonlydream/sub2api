@@ -21,6 +21,23 @@ func TestUsageLogFromService_ImageFailureIsOptionalAndSafeForBothAudiences(t *te
 	require.NotContains(t, string(data), "image_failure_reason", "unknown must not be represented as success or failure")
 }
 
+func TestUsageLogFromService_CacheReadKnown(t *testing.T) {
+	for _, known := range []*bool{nil, new(false), new(true)} {
+		log := &service.UsageLog{CacheReadKnown: known}
+		for _, mapped := range []any{UsageLogFromService(log), UsageLogFromServiceAdmin(log)} {
+			data, err := json.Marshal(mapped)
+			require.NoError(t, err)
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(data, &fields))
+			if known == nil {
+				require.NotContains(t, fields, "cache_read_known")
+			} else {
+				require.Equal(t, *known, fields["cache_read_known"])
+			}
+		}
+	}
+}
+
 func TestUsageLogFromService_IncludesOpenAIWSMode(t *testing.T) {
 	t.Parallel()
 

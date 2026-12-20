@@ -865,6 +865,13 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 	}
 
+	// Apply the last successful conversation only after all owner checks.
+	// Keep the ordinary snapshot intact for concurrent binding updates.
+	if req.Platform == PlatformOpenAI && previousResponseID == "" && req.GuardianParentAccountID == 0 &&
+		!req.PreserveStickyBinding && !req.EncryptedReasoning && !req.DisableStickyEscape {
+		req.StickyAccountID = conversationPreferredAccount(ctx, req.GroupID, req.StickyAccountID)
+	}
+
 	// For a new Qwen session, retain the original empty observation until the
 	// atomic claim. Learning a concurrent first turn's owner here would turn a
 	// capacity escape into an authorized overwrite of that fresh binding.
@@ -2980,6 +2987,15 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
 ) (selection *AccountSelectionResult, decision OpenAIAccountScheduleDecision, err error) {
+	// A previous turn can influence only this first selection. Try the normal
+	// pool before relaxing any proxy quarantine. Never change hard exclusions.
+	if avoid, _ := ctx.Value(sessionAvoidAccountKey{}).(int64); avoid > 0 && len(excludedIDs) == 0 &&
+		previousResponseID == "" && sessionHash != "" && openAISameAccountRetryFromContext(ctx).accountID == 0 {
+		selection, decision, err = s.selectAccountWithSchedulerOnce(ctx, groupID, previousResponseID, sessionHash, requestedModel, map[int64]struct{}{avoid: {}}, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+		if selection != nil || ctx.Err() != nil || !(errors.Is(err, ErrNoAvailableAccounts) || errors.Is(err, ErrOpenAIRPMExhausted) || errors.Is(err, ErrPriorityLatencyUnavailable)) {
+			return selection, decision, err
+		}
+	}
 	selection, decision, err = s.selectAccountWithSchedulerOnce(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 	if err == nil || openAIProxyStreamQuarantineBypassed(ctx) {
 		return selection, decision, err

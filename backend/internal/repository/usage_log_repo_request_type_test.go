@@ -111,6 +111,7 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			nil,              // customer_cost_details
 			nil,              // procurement_cost_snapshot
 			false,            // sla_excluded
+			sql.NullBool{},   // cache_read_known
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -214,6 +215,7 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			nil,              // customer_cost_details
 			nil,              // procurement_cost_snapshot
 			false,            // sla_excluded
+			sql.NullBool{},   // cache_read_known
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 
@@ -294,8 +296,8 @@ func TestPrepareUsageLogInsert_PersistsNativeCompactionV2WithoutChangingRequestT
 	prepared := prepareUsageLogInsert(log)
 
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
-	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-9])
-	require.Equal(t, true, prepared.args[len(prepared.args)-9])
+	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-10])
+	require.Equal(t, true, prepared.args[len(prepared.args)-10])
 	require.Equal(t, int16(service.RequestTypeStream), prepared.args[30])
 	require.Equal(t, service.RequestTypeStream, log.RequestType)
 	require.True(t, log.Stream)
@@ -985,6 +987,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{}, // customer_cost_details
 			sql.NullString{}, // procurement_cost_snapshot
 			false,            // sla_excluded
+			sql.NullBool{},   // cache_read_known
 		}})
 		require.NoError(t, err)
 		require.Equal(t, 2, log.ImageCount)
@@ -1068,13 +1071,15 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
-			sql.NullString{}, // queue_timing
-			sql.NullString{}, // platform
-			sql.NullString{}, // customer_cost_details
-			sql.NullString{}, // procurement_cost_snapshot
-			false,            // sla_excluded
+			sql.NullString{},          // queue_timing
+			sql.NullString{},          // platform
+			sql.NullString{},          // customer_cost_details
+			sql.NullString{},          // procurement_cost_snapshot
+			false,                     // sla_excluded
+			sql.NullBool{Valid: true}, // cache_read_known
 		}})
 		require.NoError(t, err)
+		require.Equal(t, new(false), log.CacheReadKnown)
 		require.NotNil(t, log.ServiceTier)
 		require.Equal(t, "priority", *log.ServiceTier)
 		require.Equal(t, service.RequestTypeWSV2, log.RequestType)
@@ -1139,13 +1144,15 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
-			sql.NullString{}, // queue_timing
-			sql.NullString{}, // platform
-			sql.NullString{}, // customer_cost_details
-			sql.NullString{}, // procurement_cost_snapshot
-			false,            // sla_excluded
+			sql.NullString{},          // queue_timing
+			sql.NullString{},          // platform
+			sql.NullString{},          // customer_cost_details
+			sql.NullString{},          // procurement_cost_snapshot
+			false,                     // sla_excluded
+			sql.NullBool{Valid: true}, // cache_read_known
 		}})
 		require.NoError(t, err)
+		require.Equal(t, new(false), log.CacheReadKnown)
 		require.NotNil(t, log.ServiceTier)
 		require.Equal(t, "flex", *log.ServiceTier)
 		require.Equal(t, service.RequestTypeStream, log.RequestType)
@@ -1211,13 +1218,15 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
-			sql.NullString{}, // queue_timing
-			sql.NullString{}, // platform
-			sql.NullString{}, // customer_cost_details
-			sql.NullString{}, // procurement_cost_snapshot
-			false,            // sla_excluded
+			sql.NullString{},          // queue_timing
+			sql.NullString{},          // platform
+			sql.NullString{},          // customer_cost_details
+			sql.NullString{},          // procurement_cost_snapshot
+			false,                     // sla_excluded
+			sql.NullBool{Valid: true}, // cache_read_known
 		}})
 		require.NoError(t, err)
+		require.Equal(t, new(false), log.CacheReadKnown)
 		require.NotNil(t, log.ServiceTier)
 		require.Equal(t, "priority", *log.ServiceTier)
 	})

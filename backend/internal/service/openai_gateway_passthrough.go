@@ -2317,6 +2317,9 @@ func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 	if message == "" {
 		message = "OpenAI upstream response failed"
 	}
+	if kind == openAIStreamFailedAfterOutputKind && c != nil && account != nil && account.Platform == PlatformOpenAI {
+		c.Set(sessionStreamFailureKey, classifySessionStreamFailure(payload, message))
+	}
 	statusCode := openAIStreamFailureStatus(payload, message)
 	detail := ""
 	ctx := context.Background()
@@ -3168,6 +3171,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 		if clientDisconnected {
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", err)
 		}
+		c.Set(sessionStreamFailureKey, sessionStreamInterrupted)
 		s.recordOpenAIProxyStreamDisconnect(account, err, upstreamRequestID, resp)
 		logger.LegacyPrintf("service.openai_gateway",
 			"[OpenAI passthrough] 流读取异常中断: account=%d request_id=%s err=%v",
@@ -3190,6 +3194,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 			return resultWithUsage(),
 				s.newOpenAIStreamFailoverError(c, account, true, upstreamRequestID, nil, "OpenAI stream ended before a terminal event")
 		}
+		c.Set(sessionStreamFailureKey, sessionStreamInterrupted)
 		s.recordOpenAIProxyStreamDisconnect(account, errors.New("stream ended before terminal event"), upstreamRequestID, resp)
 		return resultWithUsage(), errors.New("stream usage incomplete: missing terminal event")
 	}

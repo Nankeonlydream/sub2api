@@ -18,6 +18,7 @@ export function showUsageCacheRate(
 export interface UsageCacheRateRow {
   input_tokens?: number | null
   cache_read_tokens?: number | null
+  cache_read_known?: boolean | null
   cache_creation_tokens?: number | null
 }
 
@@ -52,6 +53,8 @@ export function usageCacheRateParts(row: UsageCacheRateRow | null | undefined): 
   const read = bucket(row.cache_read_tokens)
   const write = bucket(row.cache_creation_tokens)
   if (input == null || read == null || write == null) return null
+  // Keep positive billed reads visible even when only progressive evidence survived.
+  if (read === 0 && row.cache_read_known === false) return null
   const total = input + read + write
   if (total <= 0) return null
   const rate = read / total
