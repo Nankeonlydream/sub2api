@@ -27,7 +27,15 @@ export async function getUserGroupRates(): Promise<Record<number, number>> {
   return data || {}
 }
 
+export type CreatorGroup = Group & { creator_image_models?: string[] }
+
+export async function getCreatorGroups(): Promise<CreatorGroup[]> {
+  const { data } = await apiClient.get<CreatorGroup[]>('/groups/creator')
+  return data
+}
+
 export const userGroupsAPI = {
+  getCreatorGroups,
   getAvailable,
   getUserGroupRates
 }

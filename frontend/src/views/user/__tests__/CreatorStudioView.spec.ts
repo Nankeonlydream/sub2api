@@ -84,7 +84,7 @@ vi.mock('@/api/keys', () => ({
 
 vi.mock('@/api/groups', () => ({
   userGroupsAPI: {
-    getAvailable: listGroups,
+    getCreatorGroups: listGroups,
   },
 }))
 
@@ -141,6 +141,7 @@ const group = {
   platform: 'grok',
   status: 'active',
   allow_image_generation: true,
+  creator_image_models: ['grok-imagine-image', 'grok-imagine-image-quality', 'grok-imagine-image-2.0', 'grok-imagine-image-fast'],
 } as Group
 
 const createdKey = {
@@ -156,9 +157,10 @@ const createdKey = {
 const image2Group = {
   ...group,
   id: 7657,
-  name: 'Image2 原生生图',
+  name: '【标准生图】GPT Image 2.6 (超分)',
   description: 'gpt-image-2',
   platform: 'openai',
+  creator_image_models: ['gpt-image-1', 'gpt-image-1.5', 'gpt-image-2', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2.6-sunburst'],
 } as Group
 
 const image2Key = {
@@ -175,6 +177,7 @@ const bananaGroup = {
   name: '【外接生图】Nano-Banana',
   description: 'Gemini 图片生成',
   platform: 'gemini',
+  creator_image_models: ['gemini-3-pro-image-preview', 'gemini-3.1-flash-image'],
 } as Group
 
 const bananaKey = {
@@ -310,6 +313,99 @@ describe('CreatorStudioView', () => {
       createObjectURL: vi.fn(() => 'blob:creator-video'),
       revokeObjectURL: vi.fn(),
     })
+  })
+
+  it('shows GPT groups by available image models regardless of name before key creation', async () => {
+    const astra = { ...image2Group, id: 80, name: '【企业级】GPT 6.3 Astra', description: '', creator_image_models: ['gpt-image-2'] }
+    listGroups.mockResolvedValue([
+      { ...image2Group, id: 81, name: '【官方生图】GPT Image 2.6 (1.5K)', creator_image_models: [] },
+      astra,
+      { ...image2Group, id: 82, name: '【首选推荐】GPT 6.3 Astra', creator_image_models: undefined },
+      image2Group,
+    ])
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    expect(wrapper.findAll('#creator-group option').map(o => o.text())).toEqual([astra.name, image2Group.name])
+    expect(wrapper.get<HTMLSelectElement>('#creator-group').element.value).toBe(String(astra.id))
+    expect(wrapper.find('.key-needed').exists()).toBe(true)
+    expect(createKey).not.toHaveBeenCalled()
+    expect(listModels).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('skips a GPT group when its key only lists chat models', async () => {
+    const astra = { ...image2Group, id: 80, name: 'GPT 6.3 Astra', creator_image_models: ['gpt-image-2'] }
+    const chatKey = { ...image2Key, id: 81, group_id: astra.id, group: astra, key: 'chat-only' }
+    listGroups.mockResolvedValue([astra, image2Group])
+    listKeys.mockResolvedValue({ items: [chatKey, image2Key], total: 2, page: 1, page_size: 100, pages: 1 })
+    listModels.mockImplementation(async (key: string) => [{ id: key === chatKey.key ? 'gpt-6.3-astra' : 'gpt-image-2' }])
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    expect(wrapper.findAll('#creator-group option').map(o => o.text())).toEqual([image2Group.name])
+    expect(wrapper.get<HTMLSelectElement>('#creator-group').element.value).toBe(String(image2Group.id))
+    expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe('gpt-image-2')
+    expect(submitImageTask).not.toHaveBeenCalled()
+    expect(generateImage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps only enabled Gemini and Grok image groups and leaves video choices intact', async () => {
+    listGroups.mockResolvedValue([
+      { ...bananaGroup, id: 71, name: 'Gemini Ultra', creator_image_models: [] },
+      { ...bananaGroup, id: 72, name: 'Google Gemini', allow_image_generation: false },
+      bananaGroup,
+      { ...group, id: 73, name: 'Grok Video', creator_image_models: undefined },
+      { ...group, id: 74, name: 'Grok Image', status: 'inactive' },
+      group,
+    ])
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    const options = () => wrapper.findAll('#creator-group option').map(o => o.text())
+    await wrapper.findAll('.capability-switch button')[2].trigger('click')
+    expect(options()).toEqual([bananaGroup.name])
+    await wrapper.findAll('.capability-switch button')[1].trigger('click')
+    expect(options()).toEqual([group.name])
+    await openGrokVideo(wrapper)
+    expect(options()).toContain('Grok Video')
+  })
+
+  it('removes a group with only video access on its key and never inserts a default image model', async () => {
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'grok-imagine-video-1.5' }])
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await wrapper.findAll('.capability-switch button')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#creator-group').text()).toBe('暂无匹配分组')
+    expect(wrapper.get('#creator-model').text()).toBe('暂无可用生图分组')
+    expect(wrapper.get('.generate-button').attributes('disabled')).toBeDefined()
+    expect(getImagePricing).not.toHaveBeenCalled()
+  })
+
+  it('does not redraw through Astra or submit on another group when restoring a hidden work', async () => {
+    const astra = { ...image2Group, id: 69, name: '【企业级】GPT 6.3 Astra', creator_image_models: [] }
+    const oldKey = { ...image2Key, id: 70, group_id: astra.id, group: astra, key: 'old' }
+    listGroups.mockResolvedValue([astra, image2Group])
+    listKeys.mockResolvedValue({ items: [oldKey, image2Key], total: 2, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'gpt-image-2' }])
+    listHistory.mockResolvedValue([{
+      id: 'astra-work', type: 'image', status: 'completed', prompt: '旧图', model: 'gpt-image-2',
+      provider: 'Image2', imageCapability: 'image2', groupName: astra.name, groupId: astra.id, apiKeyId: oldKey.id,
+      createdAt: 1, updatedAt: 1, outputCount: 1, outputs: ['data:image/png;base64,T0xE'],
+    }])
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await wrapper.get('.history-item-hitbox').trigger('click')
+    await flushPromises()
+    await wrapper.get('.result-redraw-action').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.result-card img').attributes('src')).toBe('data:image/png;base64,T0xE')
+    await wrapper.findAll('.result-heading-actions button').find(b => b.text().includes('重新生成'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe('')
+    expect(wrapper.get('#creator-group').text()).toBe(image2Group.name)
+    expect(submitImageTask).not.toHaveBeenCalled()
+    expect(generateImage).not.toHaveBeenCalled()
   })
 
   it('previews tier prices and updates totals for resolution, quantity and auto size', async () => {
@@ -516,13 +612,13 @@ describe('CreatorStudioView', () => {
     await flushPromises()
     await openGrokVideo(wrapper)
     await flushPromises()
-    expect(wrapper.get('#creator-model').text()).toBe('暂无可用模型')
+    expect(wrapper.get('#creator-model').text()).toBe('当前分组暂无 Grok 视频模型，请切换分组')
     expect(wrapper.get('.generate-button').attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
 
   it('keeps Muse groups out of the Grok image group list', async () => {
-    const museGroup = { ...group, id: 7709, name: 'Muse', description: '', platform: 'grok', allow_image_generation: true, video_model_prices: { seedance: { 'muse-video': 0.3 } } } as Group
+    const museGroup = { ...group, id: 7709, creator_image_models: [], name: 'Muse', description: '', platform: 'grok', allow_image_generation: true, video_model_prices: { seedance: { 'muse-video': 0.3 } } } as Group
     const museKey = { ...createdKey, id: 39, key: 'sk-muse', group_id: museGroup.id, group: museGroup } as ApiKey
     listGroups.mockResolvedValue([{ ...group, allow_image_generation: true }, museGroup])
     listKeys.mockResolvedValue({ items: [createdKey, museKey], total: 2, page: 1, page_size: 100, pages: 1 })
@@ -5256,6 +5352,66 @@ describe('CreatorStudioView', () => {
     expect(wrapper.find('.result-card.is-drawing').exists()).toBe(false)
     wrapper.unmount()
     vi.useRealTimers()
+  })
+
+  it('lists Grok videos only for the selected key and clears them when switching back', async () => {
+    const ultra = { ...group, id: 7701, name: 'Grok Ultra' }
+    const ultraKey = { ...createdKey, id: 18, key: 'ultra-preview', group_id: ultra.id, group: ultra }
+    listGroups.mockResolvedValue([group, ultra])
+    listKeys.mockResolvedValue({ items: [createdKey, ultraKey], total: 2, page: 1, page_size: 100, pages: 1 })
+    const ids = ['grok-imagine-video', 'grok-imagine-video-1.5']
+    listModels.mockImplementation(async (key: string) => (key === ultraKey.key ? ids : ['grok-4.7']).map(id => ({ id })))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await openGrokVideo(wrapper)
+    await flushPromises()
+    expect(wrapper.get('#creator-model').text()).toContain('当前分组暂无 Grok 视频模型')
+    await wrapper.get('#creator-group').setValue(ultra.id)
+    await flushPromises()
+    const options = wrapper.findAll<HTMLOptionElement>('#creator-model option')
+    expect(options.map(o => o.element.value)).toEqual(ids)
+    expect(options.map(o => o.text())).toEqual(ids.map(id => `${id} · 720p · 按秒 · 0.1元/秒`))
+    await wrapper.get('#creator-group').setValue(group.id)
+    await flushPromises()
+    await wrapper.get('#creator-prompt').setValue('湖面')
+    expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe('')
+    expect(wrapper.get<HTMLButtonElement>('.generate-button').element.disabled).toBe(true)
+    expect(createVideo).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps a retired Grok video in history without restoring it as a generation option', async () => {
+    listHistory.mockResolvedValue([{
+      id: 'retired-grok', type: 'video', status: 'completed', prompt: '旧视频',
+      model: 'TTP-grok', provider: 'Grok 视频', groupId: group.id, groupName: group.name,
+      createdAt: Date.now(), updatedAt: Date.now(), outputs: ['blob:retired-grok'],
+      aspectRatio: '16:9', resolution: '720p', requestedDuration: 5,
+    }])
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockResolvedValue([{ id: 'grok-4.7' }])
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await openGrokVideo(wrapper)
+    await flushPromises()
+    await wrapper.get('.history-item-hitbox').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.result-grid').text()).toContain('旧视频')
+    expect(wrapper.get('#creator-model').text()).not.toContain('TTP-grok')
+    expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe('')
+    expect(createVideo).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not invent Grok video options when model discovery fails', async () => {
+    listKeys.mockResolvedValue({ items: [createdKey], total: 1, page: 1, page_size: 100, pages: 1 })
+    listModels.mockRejectedValue(new Error('unavailable'))
+    const wrapper = mount(CreatorStudioView, { global: { stubs: { Icon: IconStub, AppLayout: AppLayoutStub } } })
+    await flushPromises()
+    await openGrokVideo(wrapper)
+    await flushPromises()
+    expect(wrapper.get('#creator-model').text()).toContain('模型列表加载失败')
+    expect(wrapper.get<HTMLSelectElement>('#creator-model').element.value).toBe('')
+    wrapper.unmount()
   })
 
   it('limits reference-to-video to an available 1.5 model', async () => {

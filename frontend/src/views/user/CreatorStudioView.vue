@@ -970,6 +970,12 @@
               :aria-busy="loadingModels"
             >
               <option v-if="loadingModels && !selectableModelOptions.length" value="">正在读取可用模型...</option>
+              <option v-else-if="selectedApiKey && studioMode === 'video' && videoCapability === 'grok' && !selectableModelOptions.length" value="">
+                {{ modelListFailed ? '模型列表加载失败，请刷新重试' : '当前分组暂无 Grok 视频模型，请切换分组' }}
+              </option>
+              <option v-else-if="studioMode === 'image' && !selectedGroup" value="">暂无可用生图分组</option>
+              <option v-else-if="studioMode === 'image' && modelListFailed" value="">模型列表加载失败，请刷新重试</option>
+              <option v-else-if="studioMode === 'image' && !selectedModel && selectableModelOptions.length" value="">请重新选择图片模型</option>
               <option v-else-if="!selectableModelOptions.length" value="">{{ selectedApiKey ? '暂无可用模型' : '请先创建 Key' }}</option>
               <option v-for="model in selectableModelOptions" :key="model" :value="model">{{ modelOptionLabel(model) }}</option>
             </select>
@@ -1090,14 +1096,13 @@
 
           <div v-if="referenceFieldVisible" class="field-block reference-field">
             <div class="field-row">
-              <div>
-                <label>{{ referenceFieldLabel }}
-                  <output v-if="zenReferenceLimits" id="video-generation-method" class="automatic-video-method" aria-label="自动生成方式" aria-live="polite">{{ activeVideoGenerationMethod === 'image' ? '首帧图生视频' : activeVideoGenerationMethod === 'reference' ? '参考素材生视频' : '文生视频' }}</output>
-                </label>
-                <small>{{ referenceHint }}</small>
-              </div>
+              <label>
+                <span>{{ referenceFieldLabel }}</span>
+                <output v-if="zenReferenceLimits" id="video-generation-method" class="automatic-video-method" aria-label="自动生成方式" aria-live="polite">{{ activeVideoGenerationMethod === 'image' ? '首帧图生视频' : activeVideoGenerationMethod === 'reference' ? '参考素材生视频' : '文生视频' }}</output>
+              </label>
               <button type="button" class="inline-command" :disabled="processingReferenceImages" @click="openFilePicker"><Icon name="upload" size="sm" /> 添加</button>
             </div>
+            <small>{{ referenceHint }}</small>
             <input ref="fileInput" type="file" class="sr-only" :accept="zenReferenceLimits ? zenAccept(zenReferenceLimits) : referenceFormats.image.join(',')" :multiple="zenReferenceLimits ? !museReferences : maxReferenceImages > 1" :disabled="processingReferenceImages" @change="handleFileInput" />
             <button
               type="button"
@@ -1488,7 +1493,7 @@ import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { keysAPI } from '@/api/keys'
-import { userGroupsAPI } from '@/api/groups'
+import { userGroupsAPI, type CreatorGroup } from '@/api/groups'
 import { readBlobBytes } from '@/utils/readBlobBytes'
 import { saveMediaFiles, type MediaFile } from '@/utils/saveMediaFile'
 import { creatorDataUrlToBlob } from '@/services/creatorImageBlobs'
@@ -1986,7 +1991,8 @@ const historyToggleElement = ref<HTMLElement | null>(null)
 const historyCloseElement = ref<HTMLElement | null>(null)
 const historyListHidden = computed(() => historyCollapsed.value && !compactHistory.value)
 const bodyScrollLocked = useScrollLock(typeof document === 'undefined' ? null : document.body)
-const groups = ref<Group[]>([])
+const groups = ref<CreatorGroup[]>([])
+const keyImageModels = ref(new Map<number, string[]>())
 const grokVideoAvailable = computed(() => groups.value.some(group => group.status === 'active' && offersGrokVideo(group)))
 const videoCapabilities = computed(() => allVideoCapabilities.filter(tab => tab.id !== 'grok' || grokVideoAvailable.value))
 const apiKeys = ref<ApiKey[]>([])
@@ -2176,6 +2182,7 @@ const bootstrapping = ref(false)
 const historyLoaded = ref(false)
 let initialHistorySync: Promise<void> | undefined
 const loadingModels = ref(false)
+const modelListFailed = ref(false)
 const creatingKey = ref(false)
 const processingReferenceImages = ref(false)
 interface GenerationTask {
@@ -2624,7 +2631,8 @@ async function loadImagePricing() {
   imagePricing.value = null
   imagePricingFailed.value = false
   imagePricingLoading.value = false
-  if (studioMode.value !== 'image' || !selectedApiKey.value || !selectedModel.value) return
+  if (studioMode.value !== 'image' || !selectedApiKey.value || !selectedModel.value ||
+    !selectedGroup.value || !imageGroupModels(selectedGroup.value, imageCapability.value).includes(selectedModel.value)) return
   imagePricingLoading.value = true
   try {
     const quote = await getCreatorImagePricing(selectedApiKey.value.key, imageModelForGeneration(), request.signal)
@@ -2845,6 +2853,7 @@ const effectivePrompt = computed(() => {
 const selectableModelOptions = computed(() => modelOptions.value)
 const canGenerate = computed(() => {
   // Slots redone in place run beside a new creation; only a work still drawing for the first time blocks it.
+  if (studioMode.value === 'image' && (!selectedGroup.value || !imageGroupModels(selectedGroup.value, imageCapability.value).includes(selectedModel.value))) return false
   if (generationViewVisible.value || loadingModels.value || restoringWorkSettings.value || processingReferenceImages.value || !selectedApiKey.value || !selectedModel.value || !effectivePrompt.value || effectivePrompt.value.length > promptLimit.value) return false
   if (studioMode.value === 'video' && relayTierRequiresReference.value) {
     const hasImage = (items: ReferenceImage[]) => items.some(item => referenceKind(item.file) === 'image')
@@ -2924,9 +2933,17 @@ function retiredGrokVideo(work: CreatorHistoryItem) {
   return source?.grok_video_disabled || !grokVideoAvailable.value
 }
 
-function groupMatchesCurrentCapability(group: Group) {
+function imageGroupModels(group: CreatorGroup, capability: ImageCapability) {
+  if (group.status !== 'active' || !group.allow_image_generation) return []
+  const platformMatches = capability === 'image2' ? group.platform === 'openai'
+    : capability === 'grok' ? group.platform === 'grok'
+      : group.platform === 'gemini' || group.platform === 'antigravity'
+  if (!platformMatches) return []
+  return keyImageModels.value.get(group.id) ?? group.creator_image_models ?? []
+}
+
+function groupMatchesCurrentCapability(group: CreatorGroup) {
   if (group.status !== 'active') return false
-  const haystack = `${group.name} ${group.description || ''}`.toLowerCase()
   if (studioMode.value === 'video') {
     // Relay groups only create video once their family price is set:
     // H3 on MiniMax groups, Seedance on DeepSeek groups.
@@ -2942,15 +2959,7 @@ function groupMatchesCurrentCapability(group: Group) {
     }
     return offersGrokVideo(group)
   }
-  if (imageCapability.value === 'grok') {
-    // Muse groups sit on the Grok platform but only sell video.
-    if (/muse/.test(haystack)) return false
-    return (group.allow_image_generation && group.platform === 'grok') || /grok.*(图|image)|xai/.test(haystack)
-  }
-  if (imageCapability.value === 'image2') {
-    return (group.allow_image_generation && group.platform === 'openai') || /image\s*2|gpt[ -]?image|原生[24]k/.test(haystack)
-  }
-  return group.platform === 'gemini' || group.platform === 'antigravity' || /banner|banana|香蕉/.test(haystack)
+  return imageGroupModels(group, imageCapability.value).length > 0
 }
 
 function fallbackModels() {
@@ -2968,9 +2977,8 @@ function fallbackModels() {
     // An empty model list must not reintroduce retired Grok models.
     return []
   }
-  if (imageCapability.value === 'grok') return ['grok-imagine-image', 'grok-imagine-image-quality']
-  if (imageCapability.value === 'image2') return ['gpt-image-2']
-  return ['gemini-3-pro-image-preview', 'gemini-2.5-flash-image']
+  // No image model can be inferred from a platform or a failed key lookup.
+  return []
 }
 
 function isGrokVideo15Model(model: string) {
@@ -3118,11 +3126,8 @@ function filterModels(models: string[]) {
       ? model.toLowerCase() in (prices?.[SEEDANCE_VIDEO_PRICE_FAMILY] || {})
       : /video/i.test(model) && !isMiniMaxH3Model(model) && !isSeedanceVideoModel(model))
   }
-  if (imageCapability.value === 'grok') return clean.filter(model => /grok.*imag.*image|grok-imagine$/i.test(model))
-  if (imageCapability.value === 'image2') {
-    return clean.filter(model => /gpt.*image|image-?2/i.test(model) && !isImage2FourKModel(model))
-  }
-  return clean.filter(model => /image|imagen|banana/i.test(model))
+  const listed = selectedGroup.value?.creator_image_models || []
+  return clean.filter(model => listed.includes(model))
 }
 
 function isImage2FourKModel(model: string) {
@@ -3141,6 +3146,8 @@ function imageModelForGeneration() {
   return selectedModel.value
 }
 
+// A group change during normal navigation triggers the selection watcher.
+// During initialization and history restoration the caller awaits the load.
 function syncSelectedGroup() {
   const options = availableGroups.value
   if (!options.some(group => group.id === selectedGroupId.value)) {
@@ -3148,8 +3155,9 @@ function syncSelectedGroup() {
   }
 }
 
-async function loadModels() {
+async function loadModels(): Promise<void> {
   const sequence = ++modelRequestSequence
+  modelListFailed.value = false
   const key = selectedApiKey.value
   if (!key) {
     modelOptions.value = []
@@ -3163,8 +3171,15 @@ async function loadModels() {
     // their limits; without it the built-in catalog applies.
     if (studioMode.value === 'video') {
       try {
-        if (videoCapability.value === 'minimax') applyMiniMaxCatalog(await getCreatorMiniMaxCatalog(key.key))
-        else applySeedanceCatalog(await getCreatorSeedanceCatalog(key.key))
+        if (videoCapability.value === 'minimax') {
+          const catalog = await getCreatorMiniMaxCatalog(key.key)
+          if (sequence !== modelRequestSequence) return
+          applyMiniMaxCatalog(catalog)
+        } else {
+          const catalog = await getCreatorSeedanceCatalog(key.key)
+          if (sequence !== modelRequestSequence) return
+          applySeedanceCatalog(catalog)
+        }
       } catch {
         // Keep the catalog already in use.
       }
@@ -3172,6 +3187,15 @@ async function loadModels() {
     const remoteModels = await listCreatorModels(key.key)
     if (sequence !== modelRequestSequence) return
     const filtered = filterModels(remoteModels.map(model => typeof model === 'string' ? model : model.id))
+    if (studioMode.value === 'image' && selectedGroup.value) {
+      keyImageModels.value.set(selectedGroup.value.id, filtered)
+      if (!filtered.length) {
+        // A key may have narrower access than the group's catalog.
+        syncSelectedGroup()
+        if (restoringWorkSettings.value || bootstrapping.value) return loadModels()
+        return
+      }
+    }
     const nextModels = filtered.length ? filtered : fallbackModels()
     const nextModel = nextModels.includes(preferredModel())
       ? preferredModel()
@@ -3180,6 +3204,7 @@ async function loadModels() {
     selectedModel.value = nextModel
   } catch (error) {
     if (sequence !== modelRequestSequence) return
+    modelListFailed.value = true
     const nextModels = fallbackModels()
     const nextModel = nextModels.includes(preferredModel())
       ? preferredModel()
@@ -3205,9 +3230,10 @@ async function refreshStudio() {
   historyLoad.catch(() => undefined)
   try {
     const [available, activeKeys] = await Promise.all([
-      userGroupsAPI.getAvailable(),
+      userGroupsAPI.getCreatorGroups(),
       loadAllUserKeys(),
     ])
+    keyImageModels.value.clear()
     groups.value = available
     if (videoCapability.value === 'grok' && !grokVideoAvailable.value) videoCapability.value = 'seedance'
     apiKeys.value = activeKeys
@@ -6815,7 +6841,9 @@ async function restoreWorkSettings(work: CreatorHistoryItem) {
 
     const historicalGroup = groups.value.find(group => group.id === work.groupId)
       || groups.value.find(group => group.name === work.groupName)
-    if (historicalGroup && groupMatchesCurrentCapability(historicalGroup)) {
+    const originalGroup = historicalGroup && groupMatchesCurrentCapability(historicalGroup) &&
+      (work.type !== 'image' || !work.groupId || historicalGroup.id === work.groupId)
+    if (originalGroup) {
       selectedGroupId.value = historicalGroup.id
     } else {
       syncSelectedGroup()
@@ -6864,12 +6892,16 @@ async function restoreWorkSettings(work: CreatorHistoryItem) {
     await loadModels()
     if (sequence !== restoreSettingsSequence) return
     restoreSettingsScroll = captureSettingsScroll()
+    const requiresListedVideo = videoCapability.value === 'grok' ||
+      (['seedance', 'minimax'].includes(videoCapability.value) && (work.model?.toLowerCase().startsWith('zenveo-') ||
+        isZenH3(work.model || '') || modelOptions.value.some(id => id.startsWith('zenveo-') || isZenH3(id))))
     if (retiredGrokVideo(work)) {
       // Keep history viewable, but require an explicit choice before billing another model.
       selectedModel.value = ''
-    } else if (work.model && ['seedance', 'minimax'].includes(videoCapability.value) && work.type === 'video' &&
-        !modelOptions.value.includes(work.model) && (work.model.toLowerCase().startsWith('zenveo-') ||
-          isZenH3(work.model) || modelOptions.value.some(id => id.startsWith('zenveo-') || isZenH3(id)))) {
+    } else if (work.type === 'image' && (!originalGroup || selectedGroupId.value !== historicalGroup.id || !modelOptions.value.includes(work.model))) {
+      appStore.showWarning('原生图分组或模型已不可用，请重新选择分组和模型')
+      selectedModel.value = ''
+    } else if (work.type === 'video' && work.model && requiresListedVideo && !modelOptions.value.includes(work.model)) {
       appStore.showWarning('原视频模型已不可用，请重新选择模型')
       selectedModel.value = ''
     } else if (work.model) {
@@ -6994,7 +7026,8 @@ function imageRetrySource(work: CreatorHistoryItem): ImageRetrySource {
   const sourceGroup = groups.value.find(group => work.groupId ? group.id === work.groupId : group.name === work.groupName)
   const sourceKeys = apiKeys.value.filter(key => key.status === 'active' && key.group_id === sourceGroup?.id)
   const sourceKey = sourceKeys.find(key => key.id === work.apiKeyId) || sourceKeys[0]
-  if (!sourceGroup || sourceGroup.status !== 'active' || !sourceKey || !work.model) {
+  if (!sourceGroup || !sourceKey || !work.model ||
+    !imageGroupModels(sourceGroup, work.imageCapability || inferImageCapability(work)).includes(work.model)) {
     return { error: '原作品的分组、Key 或模型当前不可用，无法重新生成此图片' }
   }
   const referenceFiles = (work.referenceBlobs || [])
@@ -8447,12 +8480,13 @@ watch([studioMode, imageCapability, videoCapability], () => {
   selectedWork.value = null
   if (!imageResolutionOptions.value.includes(imageResolution.value)) imageResolution.value = '1K'
   startTemplateAutoplay()
+  const previousGroup = selectedGroupId.value
   syncSelectedGroup()
-  void loadModels()
+  if (previousGroup === selectedGroupId.value || bootstrapping.value) void loadModels()
 })
 
 watch(selectedGroupId, () => {
-  if (restoringWorkSettings.value) return
+  if (restoringWorkSettings.value || bootstrapping.value) return
   void loadModels()
 })
 
@@ -9440,7 +9474,7 @@ onBeforeUnmount(() => {
 .field-row small { display: block; margin-top: 6px; color: #8492a6; font-size: 10px; line-height: 1.5; }
 .creator-field-hint { color: var(--creator-accent-strong) !important; }
 .studio-input { width: 100%; min-height: 42px; padding: 0 12px; border: 1px solid #d7e0e7; border-radius: var(--creator-radius); outline: none; color: #1b2638; background: #fff; font-size: 12px; transition: 150ms ease; }
-.automatic-video-method { display: inline-block; margin-left: 5px; padding: 2px 7px; border-radius: 6px; color: var(--creator-accent-strong); background: rgb(52 175 151 / 9%); font-size: 11px; font-weight: 600; }
+.automatic-video-method { padding: 2px 7px; border-radius: 6px; color: var(--creator-accent-strong); background: rgb(52 175 151 / 9%); font-size: 11px; font-weight: 600; }
 .video-method-fields:not(.video-params-duration) .video-duration-field { grid-column: 1 / -1; }
 .video-params-duration .stepper { height: 42px; min-height: 42px; }
 .video-params-duration .stepper button { width: min(30%, 42px); }
@@ -9544,7 +9578,10 @@ textarea.studio-input { padding: 10px 12px; resize: vertical; }
 .prompt-template-grid small { margin-top: 3px; color: #91a0b2; font-size: 9px; }
 .field-row { align-items: flex-start; justify-content: space-between; gap: 12px; }
 .field-row > span { display: flex; align-items: center; gap: 4px; color: #91a0b5; font-size: 10px; }
-.reference-field .field-row { margin-bottom: 10px; }
+.reference-field .field-row { align-items: center; }
+.reference-field .field-row label { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 0; }
+.reference-field .inline-command { flex-shrink: 0; }
+.reference-field > small { margin-bottom: 10px; }
 .prompt-field > small { margin-top: -4px; margin-bottom: 8px; }
 .prompt-input { min-height: 156px; line-height: 1.75; }
 .inline-command { display: inline-flex; align-items: center; gap: 5px; color: #59687b; font-size: 11px; font-weight: 650; }
