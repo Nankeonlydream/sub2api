@@ -88,15 +88,13 @@ describe('MonitorCard quota snapshot visibility', () => {
     expect(wrapper.find('[data-testid="monitor-quota-view"]').exists()).toBe(false)
   })
 
-  it('shows the model name while keeping quota mode readable', () => {
+  it('shows a readable quota mode label when there is no group multiplier', () => {
     expect(mountCard(makeItem()).text()).toContain('monitorCommon.checkMode.quota')
-    const probe = mountCard(makeItem({ primary_model: 'claude-sonnet-4-5' }))
-    expect(probe.get('[data-testid="monitor-card-model"]').text()).toContain('claude-sonnet-4-5')
   })
 
-  it('omits the group multiplier badge from the V1 card header', () => {
+  it('shows the group multiplier in the quota mode card when it is known', () => {
     const wrapper = mountCard(makeItem({ group_rate_multiplier: 0.035 }))
-    expect(wrapper.text()).not.toContain('monitorCommon.groupMultiplier')
-    expect(wrapper.text()).not.toContain('0.035x')
+    expect(wrapper.get('[data-testid="monitor-card-multiplier"]').text()).toBe('monitorCommon.groupMultiplier 0.035x')
+    expect(wrapper.find('[data-testid="monitor-card-model"]').exists()).toBe(false)
   })
 })

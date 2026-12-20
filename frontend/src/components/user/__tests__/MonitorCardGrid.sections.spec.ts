@@ -83,13 +83,14 @@ describe('MonitorCardGrid sections', () => {
     expect(wrapper.find('h2').exists()).toBe(false)
   })
 
-  it('shows the multiplier once in the section header instead of on each card', () => {
+  it('keeps the section multiplier and shows it on cards with a known rate', () => {
     const wrapper = mountGrid([
       makeItem({ id: 1, group_name: '薅羊毛', group_rate_multiplier: 0.035 }),
       makeItem({ id: 2, group_name: '薅羊毛', group_rate_multiplier: 0.035 }),
       makeItem({ id: 3, group_name: '均衡', group_rate_multiplier: null }),
     ])
-    expect(wrapper.findAll('[data-testid="monitor-card-multiplier"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="monitor-card-multiplier"]').map(badge => badge.text()))
+      .toEqual(['monitorCommon.groupMultiplier 0.035x', 'monitorCommon.groupMultiplier 0.035x'])
     const badges = wrapper.findAll('[data-testid="monitor-section-multiplier"]')
     expect(badges).toHaveLength(1)
     expect(badges[0].text()).toBe('monitorCommon.groupMultiplier 0.035x')
@@ -127,5 +128,7 @@ describe('MonitorCardGrid sections', () => {
       makeItem({ id: 2, group_name: 'GPT', group_rate_multiplier: 0.03 }),
     ])
     expect(wrapper.find('[data-testid="monitor-section-multiplier"]').text()).toBe('monitorCommon.groupMultiplier 0.03–0.10x')
+    expect(wrapper.findAll('[data-testid="monitor-card-multiplier"]').map(badge => badge.text()))
+      .toEqual(['monitorCommon.groupMultiplier 0.10x', 'monitorCommon.groupMultiplier 0.03x'])
   })
 })

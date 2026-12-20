@@ -1,7 +1,7 @@
 <template>
   <button
     type="button"
-    class="monitor-card group text-left p-5 rounded-2xl min-h-[280px] w-full bg-white/70 backdrop-blur-xl border border-gray-200/80 shadow-card dark:bg-dark-800/60 dark:border-dark-700/70 hover:-translate-y-1 hover:shadow-card-hover dark:hover:border-primary-500/30 hover:border-gray-300 transition-all duration-300 ease-out flex flex-col"
+    class="monitor-card group text-left p-5 rounded-2xl min-h-[280px] w-full min-w-0 bg-white/70 backdrop-blur-xl border border-gray-200/80 shadow-card dark:bg-dark-800/60 dark:border-dark-700/70 hover:shadow-card-hover dark:hover:border-primary-500/30 hover:border-gray-300 transition duration-300 ease-out flex flex-col"
     @click="emit('click')"
   >
     <div class="flex items-start gap-3">
@@ -15,15 +15,24 @@
         <div class="text-base font-semibold truncate text-gray-900 dark:text-gray-100">
           {{ item.name }}
         </div>
-        <div class="mt-0.5 flex min-w-0 items-center gap-1.5">
+        <div class="mt-1 flex min-w-0 flex-wrap items-center gap-1 text-[10px]">
           <span
-            class="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+            class="shrink-0 rounded px-1.5 py-0.5"
             :class="providerBadgeClass(item.provider)"
           >
             {{ providerLabel(item.provider) }}
           </span>
           <span
-            class="min-w-0 truncate font-mono text-xs text-gray-500 dark:text-gray-400"
+            v-if="groupMultiplierLabel"
+            class="min-w-0 max-w-full truncate rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-500 dark:bg-dark-700 dark:text-gray-400"
+            :title="groupMultiplierLabel"
+            data-testid="monitor-card-multiplier"
+          >
+            {{ groupMultiplierLabel }}
+          </span>
+          <span
+            v-else-if="metricMode === 'probe' || item.primary_model === 'quota'"
+            class="min-w-0 max-w-full truncate font-mono text-xs text-gray-500 dark:text-gray-400"
             :title="formatMonitorModel(item.primary_model)"
             data-testid="monitor-card-model"
           >
@@ -52,16 +61,12 @@
     />
     <MonitorMetricPair
       v-else
-      primary-icon="link"
       :primary-label="t('monitorCommon.cacheRate')"
       :primary-value="cacheRate.value"
       :primary-unit="cacheRate.unit"
-      secondary-icon="clock"
       :secondary-label="t('monitorCommon.firstToken')"
       :secondary-value="medianFirstToken.value"
       :secondary-unit="medianFirstToken.unit"
-      :secondary-caption="ttftSampleLabel"
-      :secondary-caption-warning="ttftSampleLow"
     />
 
     <MonitorQuotaView v-if="quotaVisible" :snapshot="item.latest_quota" class="mt-2" />
@@ -74,6 +79,7 @@
     />
 
     <MonitorTimeline
+      class="mt-auto"
       :buckets="item.timeline"
       :countdown-seconds="countdownSeconds"
     />
@@ -87,6 +93,7 @@ import type { UserMonitorView } from '@/api/channelMonitor'
 import type { MonitorWindow } from './MonitorHero.vue'
 import { useChannelMonitorFormat, providerGradient } from '@/composables/useChannelMonitorFormat'
 import { isChannelMonitorQuotaVisible } from '@/utils/featureFlags'
+import { formatMultiplier } from '@/utils/formatters'
 import ProviderIcon from './ProviderIcon.vue'
 import MonitorMetricPair from './MonitorMetricPair.vue'
 import MonitorAvailabilityRow from './MonitorAvailabilityRow.vue'
@@ -105,8 +112,6 @@ const PROVIDER_TINT: Record<string, string> = {
   opencode_go: 'text-amber-700 dark:text-amber-300',
   ollama_cloud: 'text-stone-600 dark:text-stone-300',
 }
-
-const TTFT_LOW_SAMPLE_THRESHOLD = 20
 
 const props = defineProps<{
   item: UserMonitorView
@@ -134,6 +139,12 @@ function isValidMetric(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
+const groupMultiplierLabel = computed(() => {
+  const rate = props.item.group_rate_multiplier
+  if (props.metricMode === 'probe' || !isValidMetric(rate)) return undefined
+  return `${t('monitorCommon.groupMultiplier')} ${formatMultiplier(rate)}x`
+})
+
 const emptyMetric = () => ({ value: t('monitorCommon.latencyEmpty'), unit: '' })
 
 const cacheRate = computed(() => {
@@ -146,21 +157,6 @@ const medianFirstToken = computed(() => {
   if (!isValidMetric(value)) return { value: '—', unit: '' }
   const ms = Math.round(value)
   return ms >= 1000 ? { value: (ms / 1000).toFixed(1), unit: 's' } : { value: String(ms), unit: 'ms' }
-})
-
-const ttftSampleCount = computed(() => {
-  const count = props.item.ttft_sample_count
-  return isValidMetric(count) && Number.isInteger(count) ? count : null
-})
-const ttftSampleLow = computed(() => {
-  const count = ttftSampleCount.value
-  return count !== null && count > 0 && count < TTFT_LOW_SAMPLE_THRESHOLD
-})
-const ttftSampleLabel = computed(() => {
-  const count = ttftSampleCount.value
-  if (count === null) return undefined
-  const label = t('monitorCommon.ttftSamples', { count }, count)
-  return ttftSampleLow.value ? `${label} · ${t('monitorCommon.ttftLowSamples')}` : label
 })
 
 const availabilityLabel = computed(() => {

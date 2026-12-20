@@ -4,9 +4,10 @@
       class="flex min-w-0 flex-col rounded-xl p-3 bg-gray-50/80 dark:bg-dark-900/40 border border-gray-100 dark:border-dark-700/50"
     >
       <div
-        class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400"
+        class="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-gray-400"
+        :class="{ uppercase: primaryIcon }"
       >
-        <Icon :name="primaryIcon" size="xs" class="shrink-0" />
+        <Icon v-if="primaryIcon" :name="primaryIcon" size="xs" class="shrink-0" />
         <span>{{ primaryLabel }}</span>
       </div>
       <div class="mt-auto pt-1.5 text-lg font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
@@ -17,17 +18,11 @@
       class="flex min-w-0 flex-col rounded-xl p-3 bg-gray-50/80 dark:bg-dark-900/40 border border-gray-100 dark:border-dark-700/50"
     >
       <div
-        class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400"
+        class="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-gray-400"
+        :class="{ uppercase: secondaryIcon }"
       >
-        <Icon :name="secondaryIcon" size="xs" class="shrink-0" />
+        <Icon v-if="secondaryIcon" :name="secondaryIcon" size="xs" class="shrink-0" />
         <span>{{ secondaryLabel }}</span>
-      </div>
-      <div
-        v-if="secondaryCaption"
-        class="mt-1 text-[10px] leading-tight tabular-nums"
-        :class="secondaryCaptionWarning ? 'text-amber-700 dark:text-amber-300' : 'text-gray-500 dark:text-gray-400'"
-      >
-        {{ secondaryCaption }}
       </div>
       <div class="mt-auto pt-1.5 text-lg font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
         {{ secondaryValue }}<span v-if="secondaryUnit" class="text-xs font-normal text-gray-400 ml-0.5">{{ secondaryUnit }}</span>
@@ -43,12 +38,10 @@ defineProps<{
   primaryLabel: string
   primaryValue: string
   primaryUnit: string
-  primaryIcon: 'bolt' | 'globe' | 'clock' | 'link'
+  primaryIcon?: 'bolt' | 'globe'
   secondaryLabel: string
   secondaryValue: string
   secondaryUnit: string
-  secondaryIcon: 'bolt' | 'globe' | 'clock' | 'link'
-  secondaryCaption?: string
-  secondaryCaptionWarning?: boolean
+  secondaryIcon?: 'bolt' | 'globe'
 }>()
 </script>
