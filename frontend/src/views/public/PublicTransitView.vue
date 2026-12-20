@@ -260,6 +260,7 @@
                 :countdown-seconds="null"
                 :loading="false"
                 :detail-cache="publicMonitorDetailCache"
+                metric-mode="probe"
                 @card-click="openMonitorDetail"
               />
             </div>

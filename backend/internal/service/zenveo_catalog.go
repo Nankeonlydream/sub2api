@@ -62,11 +62,10 @@ func normalizeZenVeo(in []zenVeoVideoEntry) ([]zenVeoVideoEntry, error) {
 	for i, e := range in {
 		e.SeedanceCatalogEntry = normalized[i]
 		e.UpstreamModel = strings.TrimSpace(e.UpstreamModel)
-		// Older saved catalogs omit ratios. Inherit only from the same route,
-		// and keep any explicit administrator selection.
-		if bundled, ok := zenVeoVideoModels[e.Model]; ok && len(e.AspectRatios) == 0 &&
-			e.UpstreamModel == bundled.UpstreamModel && e.Resolution == bundled.Resolution {
-			e.AspectRatios = append([]string(nil), bundled.AspectRatios...)
+		// Omitted ratios use the upstream-wide ZenVeo choices. Explicit admin
+		// selections remain intact for any route or resolution.
+		if len(e.AspectRatios) == 0 {
+			e.AspectRatios = append([]string(nil), zenVeoAspectRatios...)
 		}
 		key := [2]string{e.UpstreamModel, e.Resolution}
 		if !validAPIKeyModelID(e.UpstreamModel) || strings.ContainsAny(e.UpstreamModel, "*?") || seen[key] {

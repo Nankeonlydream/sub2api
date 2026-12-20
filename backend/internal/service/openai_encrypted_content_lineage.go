@@ -139,16 +139,28 @@ func collectOpenAIEncryptedContentDigestsRaw(payload []byte) []string {
 	var digest string
 	unsafe := false
 	visit := func(item gjson.Result) {
+		kind := strings.TrimSpace(item.Get("type").String())
 		encrypted := item.Get("encrypted_content")
-		if encrypted.Type != gjson.String || encrypted.String() == "" {
-			return
+		if encrypted.Type == gjson.String && encrypted.String() != "" {
+			if kind != "reasoning" {
+				unsafe = true
+				return
+			}
+			count++
+			digest = openAIEncryptedContentDigest(encrypted.String())
 		}
-		count++
-		if strings.TrimSpace(item.Get("type").String()) != "reasoning" {
+		if kind != "reasoning" && openAIInputItemHasOpaqueEncryptedContent(item, 0) {
 			unsafe = true
 			return
 		}
-		digest = openAIEncryptedContentDigest(encrypted.String())
+		if kind == "reasoning" {
+			for _, field := range []string{"content", "output", "encrypted_function_args"} {
+				if openAIInputItemHasOpaqueEncryptedContent(item.Get(field), 0) {
+					unsafe = true
+					return
+				}
+			}
+		}
 	}
 	if input.IsArray() {
 		input.ForEach(func(_, item gjson.Result) bool { visit(item); return true })

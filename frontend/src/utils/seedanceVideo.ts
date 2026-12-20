@@ -25,7 +25,8 @@ export interface SeedanceVideoTier {
 const SEEDANCE_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']
 const ZHONGHENG_RATIOS = ['16:9', '9:16', '1:1']
 // Ratios an administrator may list for a catalog model (the backend checks the same set).
-export const SEEDANCE_CATALOG_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '3:2', '2:3']
+export const SEEDANCE_CATALOG_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '3:2', '2:3', '9:21']
+export const ZENVEO_ASPECT_RATIOS = ['1:1', '3:4', '4:3', '16:9', '9:16', '21:9', '9:21']
 
 function tier(resolution: SeedanceVideoTier['resolution'], minSeconds: number, maxSeconds: number, perRequest: boolean, maxReferenceImages: number, label: string, name: string, note: string, allowedSeconds?: number[]): SeedanceVideoTier {
   return { resolution, minSeconds, maxSeconds, perRequest, aspectRatios: SEEDANCE_RATIOS, supportsUploadedReferences: false, maxReferenceImages, label, name, note, ...(allowedSeconds ? { allowedSeconds } : {}) }
@@ -98,7 +99,7 @@ export interface SeedanceCatalogEntry {
   max_reference_images: number
   max_reference_videos?: number
   max_reference_audios?: number
-  // Empty or missing means the default 16:9, 9:16 and 1:1.
+  // Empty or missing ZenVeo ratios inherit the upstream-wide set.
   aspect_ratios?: string[]
 }
 
@@ -119,7 +120,7 @@ export function seedanceEntryToTier(entry: SeedanceCatalogEntry): SeedanceVideoT
     maxSeconds: entry.max_seconds,
     ...(entry.allowed_seconds?.length ? { allowedSeconds: [...entry.allowed_seconds] } : {}),
     perRequest: entry.per_request,
-    aspectRatios: entry.aspect_ratios?.length ? [...entry.aspect_ratios] : ZHONGHENG_RATIOS,
+    aspectRatios: entry.aspect_ratios?.length ? [...entry.aspect_ratios] : zen ? [...ZENVEO_ASPECT_RATIOS] : ZHONGHENG_RATIOS,
     supportsUploadedReferences: refs > 0 || videos > 0 || audios > 0,
     ...(zen ? { maxReferenceVideos: videos, maxReferenceAudios: audios } : {}),
     maxReferenceImages: refs,

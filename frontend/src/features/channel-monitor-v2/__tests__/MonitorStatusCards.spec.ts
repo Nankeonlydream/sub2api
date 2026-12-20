@@ -16,10 +16,11 @@ it('orders platform sections by the configured display order', () => {
     global: { stubs: { ProviderIcon: true } },
   })
   expect(wrapper.findAll('[data-platform]').map((section) => section.attributes('data-platform'))).toEqual(['kimi', 'deepseek', 'openai'])
+  expect(wrapper.get('[data-platform="openai"] h2').text()).toContain('channelMonitorV2.cards.groupCount 1')
   wrapper.unmount()
 })
 
-it('renders platform groups, three passive metrics and observed-only candy bars', () => {
+it('renders V1-style paired metrics, prominent availability and observed-only candy bars', () => {
   const now = Date.parse('2026-09-28T01:00:00Z')
   const row = { platform: 'openai', group_id: 7, group_name: 'Group One', group_rate_multiplier: 0.2,
     metrics: { has_samples: true, request_count: 0, cache_rate: 0.837, error_rate: 0.001, ttft: { p50_ms: 15000 } },
@@ -31,6 +32,8 @@ it('renders platform groups, three passive metrics and observed-only candy bars'
   expect(wrapper.text()).toContain('83.7%')
   expect(wrapper.text()).toContain('99.9%')
   expect(wrapper.text()).toContain('15.0s')
+  expect(wrapper.findAll('[data-testid="monitor-group-card"] dl > div')).toHaveLength(2)
+  expect(wrapper.find('[data-testid="monitor-card-availability"]').text()).toContain('99.9%')
   expect(wrapper.text()).toContain('channelMonitorV2.candy.states.incorrect')
   expect(wrapper.findAll('[data-testid="candy-history-bar"]')).toHaveLength(1)
   expect(wrapper.find('[data-testid="candy-history-bar"]').classes()).toContain('bg-amber-400')
@@ -41,6 +44,7 @@ it('does not show zero traffic as 100 percent availability or invent candy recor
   const row = { platform: 'openai', group_id: 7, group_name: 'No samples', metrics: { has_samples: false, request_count: 0, cache_rate: 0, error_rate: 0, ttft: { p50_ms: null } }, health: { overall: 'unknown' }, buckets: [], candy: { model: 'model', reasoning_effort: 'medium', interval_minutes: 1, results: [] } } as unknown as MonitorMatrixRow
   const wrapper = mount(MonitorStatusCards, { props: { items: [row], countdown: 32, loading: false, now: Date.now() }, global: { stubs: { ProviderIcon: true } } })
   expect(wrapper.text()).not.toContain('100.0%')
+  expect(wrapper.get('[data-testid="monitor-card-availability"] > span:last-child').text()).toBe('—')
   expect(wrapper.text()).toContain('channelMonitorV2.candy.waiting')
   expect(wrapper.findAll('[data-testid="candy-history-bar"]')).toHaveLength(0)
   wrapper.unmount()

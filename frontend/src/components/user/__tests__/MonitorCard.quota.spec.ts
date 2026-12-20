@@ -88,17 +88,15 @@ describe('MonitorCard quota snapshot visibility', () => {
     expect(wrapper.find('[data-testid="monitor-quota-view"]').exists()).toBe(false)
   })
 
-  // 卡片不再展示模型名：主模型（含 "quota" 占位符）都不透出到用户端。
-  it('never renders the model name on the card', () => {
-    expect(mountCard(makeItem()).text()).not.toContain('monitorCommon.checkMode.quota')
+  it('shows the model name while keeping quota mode readable', () => {
+    expect(mountCard(makeItem()).text()).toContain('monitorCommon.checkMode.quota')
     const probe = mountCard(makeItem({ primary_model: 'claude-sonnet-4-5' }))
-    expect(probe.text()).not.toContain('claude-sonnet-4-5')
-    expect(probe.find('[data-testid="monitor-card-model"]').exists()).toBe(false)
+    expect(probe.get('[data-testid="monitor-card-model"]').text()).toContain('claude-sonnet-4-5')
   })
 
-  it('shows the group multiplier badge next to the provider', () => {
+  it('omits the group multiplier badge from the V1 card header', () => {
     const wrapper = mountCard(makeItem({ group_rate_multiplier: 0.035 }))
-    expect(wrapper.text()).toContain('monitorCommon.groupMultiplier')
-    expect(wrapper.text()).toContain('0.035x')
+    expect(wrapper.text()).not.toContain('monitorCommon.groupMultiplier')
+    expect(wrapper.text()).not.toContain('0.035x')
   })
 })

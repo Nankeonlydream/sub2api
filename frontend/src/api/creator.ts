@@ -611,7 +611,7 @@ function createRelayVideoPayload(input: VideoGenerationInput, tier: MiniMaxH3Tie
     model: input.model,
     prompt: input.prompt,
     ...(tier.minSeconds !== tier.maxSeconds ? { seconds } : {}),
-    ...(input.aspectRatio && ratios.includes(input.aspectRatio) ? { aspect_ratio: input.aspectRatio } : {}),
+    ...(input.aspectRatio && input.aspectRatio !== 'auto' && ratios.includes(input.aspectRatio) ? { aspect_ratio: input.aspectRatio } : {}),
     ...(images.length ? { images } : {}),
     ...(input.referenceVideoDataUrls?.length ? { videos: input.referenceVideoDataUrls } : {}),
     ...(input.referenceAudioDataUrls?.length ? { audios: input.referenceAudioDataUrls } : {}),

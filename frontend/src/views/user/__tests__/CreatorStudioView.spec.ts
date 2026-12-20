@@ -6053,7 +6053,7 @@ describe('CreatorStudioView', () => {
     getSeedanceCatalog.mockResolvedValue({ customized: false, entries: [], zenveo_entries: [{
       model, name: '按条sd2.0-720 · ZenVeo', note: 'ZenVeo', resolution: '720p',
       min_seconds: 5, max_seconds: 15, per_request: true, max_reference_images: 9,
-      aspect_ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+      aspect_ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '9:21'],
     }] })
     const { applySeedanceCatalog } = await import('@/utils/seedanceVideo')
     onTestFinished(() => applySeedanceCatalog(null))
@@ -6069,13 +6069,13 @@ describe('CreatorStudioView', () => {
     await wrapper.get('#video-params').trigger('click')
     const dialog = videoParamsDialog(wrapper)
     expect(dialog.findAll('.image-ratio-grid button').map(button => button.attributes('data-ratio')))
-      .toEqual(['1:1', '16:9', '9:16', '4:3', '3:4', '21:9'])
-    await dialog.get('.image-ratio-grid button[data-ratio="21:9"]').trigger('click')
+      .toEqual(['1:1', '16:9', '9:16', '4:3', '3:4', '21:9', '9:21', 'auto'])
+    await dialog.get('.image-ratio-grid button[data-ratio="9:21"]').trigger('click')
     await dialog.get('.image-size-confirm').trigger('click')
     await wrapper.get<HTMLTextAreaElement>('#creator-prompt').setValue('海面上空的航拍镜头')
     await wrapper.get('.generate-button').trigger('click')
     await flushPromises()
-    expect(createVideo).toHaveBeenCalledWith(sdKey.key, expect.objectContaining({ model, aspectRatio: '21:9' }))
+    expect(createVideo).toHaveBeenCalledWith(sdKey.key, expect.objectContaining({ model, aspectRatio: '9:21' }))
     wrapper.unmount()
   })
 

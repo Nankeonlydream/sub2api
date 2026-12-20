@@ -300,7 +300,7 @@ func TestZenVeoAspectRatioOverrideIsScopedAndForwarded(t *testing.T) {
 		}
 	}
 	require.NotNil(t, entry)
-	require.Equal(t, []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}, entry.AspectRatios)
+	require.Equal(t, []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "9:21"}, entry.AspectRatios)
 
 	account := seedanceVideoTestAccount(model)
 	account.Credentials["base_url"] = "https://zenveo.vip/v1/"
@@ -309,6 +309,9 @@ func TestZenVeoAspectRatioOverrideIsScopedAndForwarded(t *testing.T) {
 	body, err := prepareZenVeoVideoCreate(account, []byte(`{"model":"zenveo-按条sd2.0-720","prompt":"waves","duration":5,"aspect_ratio":"21:9"}`), result)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"model":"按条sd2.0-720","prompt":"waves","seconds":5,"ratio":"21:9","resolution":"720p"}`, string(body))
+	body, err = prepareZenVeoVideoCreate(account, []byte(`{"model":"zenveo-按条sd2.0-720","prompt":"waves","duration":5,"aspect_ratio":"9:21"}`), result)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"按条sd2.0-720","prompt":"waves","seconds":5,"ratio":"9:21","resolution":"720p"}`, string(body))
 	require.Equal(t, model, result.BillingModel)
 	require.Equal(t, upstreamModel, result.UpstreamModel)
 }

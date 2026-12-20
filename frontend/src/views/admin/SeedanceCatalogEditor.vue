@@ -111,6 +111,7 @@ import {
   applySeedanceCatalog,
   builtinSeedanceCatalogEntries,
   SEEDANCE_CATALOG_ASPECT_RATIOS,
+  ZENVEO_ASPECT_RATIOS,
   type SeedanceCatalogEntry,
   type SeedanceCatalogState,
   type SeedanceVideoTier,
@@ -195,7 +196,7 @@ function switchLine(zen: boolean) {
 }
 
 function blankRow(): Row {
-  return { key: nextKey++, upstream: '', saved: false, videos: 0, audios: 0, model: '', name: '', note: '', resolution: isMiniMax ? '768p' : '720p', perRequest: false, minSeconds: 5, maxSeconds: 15, allowedText: '', maxReferenceImages: 9, requiresReference: false, aspectRatios: [...DEFAULT_ASPECT_RATIOS] }
+  return { key: nextKey++, upstream: '', saved: false, videos: 0, audios: 0, model: '', name: '', note: '', resolution: isMiniMax ? '768p' : '720p', perRequest: false, minSeconds: 5, maxSeconds: 15, allowedText: '', maxReferenceImages: 9, requiresReference: false, aspectRatios: [...(isZen.value ? ZENVEO_ASPECT_RATIOS : DEFAULT_ASPECT_RATIOS)] }
 }
 
 function rowFromEntry(entry: CatalogEntry): Row {
@@ -215,7 +216,7 @@ function rowFromEntry(entry: CatalogEntry): Row {
     allowedText: (entry.allowed_seconds || []).join(', '),
     maxReferenceImages: entry.max_reference_images,
     requiresReference: 'requires_reference' in entry && entry.requires_reference,
-    aspectRatios: entry.aspect_ratios?.length ? [...entry.aspect_ratios] : [...DEFAULT_ASPECT_RATIOS],
+    aspectRatios: entry.aspect_ratios?.length ? [...entry.aspect_ratios] : [...(isZen.value ? ZENVEO_ASPECT_RATIOS : DEFAULT_ASPECT_RATIOS)],
   }
 }
 

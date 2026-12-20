@@ -7,6 +7,7 @@ export default {
         "showCards": "Cards",
         "showAnalytics": "Detailed data",
         "passive": "V2 passive traffic · cache and availability",
+        "groupCount": "{count} group | {count} groups",
         "groupRate": "Group rate {value}x",
         "cache": "Cache rate",
         "availability": "Availability",

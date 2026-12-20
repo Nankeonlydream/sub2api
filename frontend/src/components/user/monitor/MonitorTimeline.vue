@@ -1,7 +1,7 @@
 <template>
   <div class="mt-4 pt-3 border-t border-gray-100 dark:border-dark-700/60">
     <div
-      class="flex justify-between text-[10px] text-gray-500 dark:text-gray-400 mb-2"
+      class="flex justify-between text-[10px] font-semibold uppercase tracking-widest text-gray-400 mb-2"
     >
       <span>{{ t('monitorCommon.history60pts', { n: length }) }}</span>
       <span v-if="countdownSeconds != null" class="tabular-nums">{{ t('monitorCommon.nextUpdateIn', { n: countdownSeconds }) }}</span>
@@ -13,18 +13,19 @@
     >
       {{ t('monitorCommon.maintenancePaused') }}
     </div>
-    <div v-else class="flex h-5 items-end gap-1 w-full">
+    <div v-else class="flex items-end gap-[2px] h-5 w-full">
       <div
         v-for="(bar, idx) in displayBars"
         :key="idx"
         class="flex-1 min-w-0 rounded-sm"
-        :class="[bar.colorClass, bar.heightClass]"
+        :class="bar.colorClass"
+        :style="{ height: bar.heightPct + '%' }"
         :title="bar.title"
       ></div>
     </div>
 
     <div
-      class="mt-1 flex justify-between font-mono text-[9px] tracking-widest text-gray-400"
+      class="mt-1 flex justify-between text-[9px] uppercase tracking-widest text-gray-400"
     >
       <span>{{ t('monitorCommon.past') }}</span>
       <span>{{ t('monitorCommon.now') }}</span>
@@ -55,17 +56,18 @@ const { statusLabel, formatLatency, formatRelativeTime } = useChannelMonitorForm
 
 interface Bar {
   colorClass: string
-  heightClass: string
+  heightPct: number
   title: string
 }
 
-// 与 V2 一致：用固定 Tailwind 高度类，方块等宽对齐，视觉干净。
-const STATUS_HEIGHT_CLASS: Record<string, string> = {
-  operational: 'h-5',
-  degraded: 'h-3',
-  failed: 'h-2',
-  error: 'h-2',
-  empty: 'h-1',
+// 4 级高度 + 颜色双重编码：高=好+绿，短=坏+红，灰=未测试。
+// 长绿(正常) > 中黄(降级) > 短红(失败/系统错误) > 很短灰(未测试)。
+const STATUS_HEIGHT: Record<string, number> = {
+  operational: 100,
+  degraded: 65,
+  failed: 35,
+  error: 35,
+  empty: 15,
 }
 
 const STATUS_COLOR: Record<string, string> = {
@@ -90,21 +92,21 @@ const displayBars = computed<Bar[]>(() => {
   for (let i = 0; i < padCount; i += 1) {
     bars.push({
       colorClass: STATUS_COLOR.empty,
-      heightClass: STATUS_HEIGHT_CLASS.empty,
+      heightPct: STATUS_HEIGHT.empty,
       title: '',
     })
   }
 
   for (const point of real) {
-    const status = point.status as keyof typeof STATUS_HEIGHT_CLASS
+    const status = point.status as keyof typeof STATUS_HEIGHT
     const colorClass = STATUS_COLOR[status] ?? STATUS_COLOR.empty
-    const heightClass = STATUS_HEIGHT_CLASS[status] ?? STATUS_HEIGHT_CLASS.empty
+    const heightPct = STATUS_HEIGHT[status] ?? STATUS_HEIGHT.empty
     const latency = formatLatency(point.latency_ms)
     const relative = formatRelativeTime(point.checked_at)
     const label = statusLabel(point.status)
     bars.push({
       colorClass,
-      heightClass,
+      heightPct,
       title: `${relative} · ${label} · ${latency}ms`,
     })
   }

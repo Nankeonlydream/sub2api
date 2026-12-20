@@ -79,6 +79,7 @@ func (s *ChannelMonitorService) ListUserView(ctx context.Context) ([]*UserMonito
 			view.CacheRate5m = cacheRatePercent(stats)
 			view.PassiveAvailability = passiveAvailabilityPercent(stats)
 			view.TTFTP50Ms = stats.TTFTP50Ms
+			view.TTFTSampleCount = &stats.TTFTSampleCount
 			view.GroupID = stats.GroupID
 			rate := stats.RateMultiplier
 			view.GroupRateMultiplier = &rate

@@ -56,7 +56,7 @@ type SeedanceCatalogEntry struct {
 }
 
 // seedanceCatalogAspectRatios are the ratios an administrator may list.
-var seedanceCatalogAspectRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "3:2", "2:3"}
+var seedanceCatalogAspectRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "3:2", "2:3", "9:21"}
 
 // SeedanceCatalogState is what the admin panel and Creator Studio read.
 // Customized is false while the built-in catalog applies; clients then use

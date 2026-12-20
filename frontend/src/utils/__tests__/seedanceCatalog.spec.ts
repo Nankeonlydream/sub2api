@@ -26,6 +26,7 @@ describe('Seedance catalog', () => {
     const entry = { ...custom.entries[0], model: 'zenveo-私seadanco2.5-4k', resolution: '4k' as const, max_reference_images: 30 }
     applySeedanceCatalog({ ...custom, zenveo_entries: [entry] })
     expect(seedanceVideoTier(entry.model)).toMatchObject({ label: 'ZenVeo', resolution: '4k', maxReferenceImages: 30 })
+    expect(seedanceVideoTier(entry.model)?.aspectRatios).toEqual(['1:1', '3:4', '4:3', '16:9', '9:16', '21:9', '9:21'])
     expect(isSeedanceVideoModel('second')).toBe(true)
     expect(builtinSeedanceCatalogEntries().some(row => row.model === entry.model)).toBe(false)
     applySeedanceCatalog({ customized: false, entries: [], zenveo_entries: [entry] })

@@ -21,6 +21,8 @@ import (
 
 const zenVeoModelPrefix = "zenveo-"
 
+var zenVeoAspectRatios = []string{"1:1", "3:4", "4:3", "16:9", "9:16", "21:9", "9:21"}
+
 // The upstream ID is case-sensitive. Keep it separate from the CatBee ID and
 // its price so a similarly named model at another relay is never a fallback.
 type zenVeoVideoEntry struct {
@@ -240,7 +242,7 @@ type zenVeoVideoFields struct {
 
 func parseZenVeoVideoFields(body []byte, entry zenVeoVideoEntry) (zenVeoVideoFields, error) {
 	fields := zenVeoVideoFields{ratio: miniMaxH3Ratio(body)}
-	if fields.ratio != "" && ((!slices.Contains(seedanceCatalogAspectRatios, fields.ratio) && fields.ratio != "9:21") ||
+	if fields.ratio != "" && (!slices.Contains(seedanceCatalogAspectRatios, fields.ratio) ||
 		(len(entry.AspectRatios) > 0 && !slices.Contains(entry.AspectRatios, fields.ratio))) {
 		return fields, fmt.Errorf("invalid ZenVeo aspect ratio")
 	}

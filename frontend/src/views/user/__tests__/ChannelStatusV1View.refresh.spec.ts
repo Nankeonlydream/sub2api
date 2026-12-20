@@ -37,10 +37,14 @@ describe('channel monitor refresh interval', () => {
     expect(list).toHaveBeenCalledTimes(calls + 1)
   })
 
-  it('starts automatic refresh for a first visit', async () => {
+  it('defaults to automatic refresh every 60 seconds on a first visit', async () => {
     wrapper = mountView(); await flushPromises()
-    await vi.advanceTimersByTimeAsync(120000)
-    expect(list.mock.calls.length).toBeGreaterThan(1)
+    await vi.advanceTimersByTimeAsync(59000)
+    expect(list).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(list).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(list).toHaveBeenCalledTimes(3)
   })
 
   it('refreshes at the selected interval on successive automatic refreshes', async () => {

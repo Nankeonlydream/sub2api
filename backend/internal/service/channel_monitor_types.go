@@ -170,6 +170,8 @@ type UserMonitorView struct {
 	PassiveAvailability *float64
 	// TTFTP50Ms 同窗口真实流量首 Token P50（毫秒）；nil 表示无样本。
 	TTFTP50Ms *int64
+	// TTFTSampleCount 用于计算 P50 的样本数；nil 表示统计不可用。
+	TTFTSampleCount *int64
 	// GroupID 探测 key 所属分组（0 = 无法解析）；仅供 handler 换算用户专属倍率，不序列化。
 	GroupID int64
 	// GroupRateMultiplier 探测 key 所属分组的默认倍率；nil 表示无法解析分组。
@@ -266,6 +268,7 @@ type MonitorGroupStats struct {
 	SuccessRequests  int64
 	ErrorRequests    int64
 	TTFTP50Ms        *int64 // nil = 窗口内没有带首 Token 的成功请求
+	TTFTSampleCount  int64
 }
 
 // ChannelMonitorAvailability 单个模型在某窗口内的可用率与平均延迟（用于 UserMonitorDetail 聚合）。

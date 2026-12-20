@@ -73,7 +73,7 @@
             :window="window"
             :availability-value="resolveAvailability(item)"
             :countdown-seconds="countdownSeconds"
-            :show-multiplier="!showSectionHeaders"
+            :metric-mode="metricMode"
             @click="emit('cardClick', item)"
           />
         </div>
@@ -99,6 +99,7 @@ const props = defineProps<{
   countdownSeconds: number | null
   loading: boolean
   detailCache: Record<number, UserMonitorDetail>
+  metricMode?: 'traffic' | 'probe'
 }>()
 
 const emit = defineEmits<{

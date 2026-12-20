@@ -643,10 +643,12 @@ func (r *channelMonitorRepository) ListRecentHistoryForMonitors(
 	return out, nil
 }
 
+const monitorGroupTTFTSampleSQL = "ul.first_token_ms >= 0"
+
 // channelMonitorGroupStatsSQL 按 (分组, 主模型) 统计真实流量，口径与 V2 被动监控一致：
 //   - 成功请求：usage_logs 成功行按 request_id 去重，排除 request_type 4/6（与 V2 success_requests 相同）
 //   - 错误请求：ops_error_logs 按 request_id 去重，排除 count_tokens 与客户端自身原因的拒绝
-//   - 首 Token：成功行 first_token_ms 的 P50
+//   - 首 Token：沿用成功用量行的 P50 口径，使用同一组有效耗时计算样本数
 //
 // 探测 key 自身的请求两侧都排除。用 LATERAL 分别聚合，避免用量行与错误行 JOIN 后互相放大。
 var channelMonitorGroupStatsSQL = `
@@ -664,7 +666,7 @@ var channelMonitorGroupStatsSQL = `
 	)
 	SELECT r.monitor_id, r.group_id, r.rate_multiplier,
 	       COALESCE(u.cache_read, 0), COALESCE(u.prompt_total, 0),
-	       COALESCE(u.success_requests, 0), COALESCE(e.error_requests, 0), u.ttft_p50
+	       COALESCE(u.success_requests, 0), COALESCE(e.error_requests, 0), u.ttft_p50, u.ttft_sample_count
 	FROM resolved r
 	LEFT JOIN LATERAL (
 	    SELECT SUM(ul.cache_read_tokens::bigint) AS cache_read,
@@ -672,7 +674,8 @@ var channelMonitorGroupStatsSQL = `
 	           COUNT(DISTINCT COALESCE(NULLIF(ul.request_id, ''), 'usage:' || ul.id::text))
 	             FILTER (WHERE COALESCE(ul.request_type, 0) NOT IN (4, 6)) AS success_requests,
 	           percentile_cont(0.5) WITHIN GROUP (ORDER BY ul.first_token_ms)
-	             FILTER (WHERE ul.first_token_ms IS NOT NULL AND ul.first_token_ms >= 0) AS ttft_p50
+	             FILTER (WHERE ` + monitorGroupTTFTSampleSQL + `) AS ttft_p50,
+	           COUNT(*) FILTER (WHERE ` + monitorGroupTTFTSampleSQL + `) AS ttft_sample_count
 	    FROM usage_logs ul
 	    WHERE ul.group_id = r.group_id
 	      AND ul.created_at >= $4
@@ -694,7 +697,7 @@ var channelMonitorGroupStatsSQL = `
 `
 
 // ComputeGroupStats 用探测 key 反查分组（含默认倍率），再按 (分组, 主模型) 聚合 since 之后的
-// 真实流量：缓存 token、成功/错误请求数、首 Token P50。
+// 真实流量：缓存 token、成功/错误请求数、首 Token P50 和样本数。
 // 探测 key 自身的请求被排除（探测请求极短且无缓存，会拉低比例）。
 // key 不属于本站（或已删除 / 未绑定分组 / 分组已删除）的监控不出现在结果中；
 // 能解析分组但窗口内无用量时返回 token 计数 0。
@@ -732,7 +735,7 @@ func (r *channelMonitorRepository) ComputeGroupStats(
 		if err := rows.Scan(
 			&monitorID, &stats.GroupID, &stats.RateMultiplier,
 			&stats.CacheReadTokens, &stats.PromptTokenTotal,
-			&stats.SuccessRequests, &stats.ErrorRequests, &ttft,
+			&stats.SuccessRequests, &stats.ErrorRequests, &ttft, &stats.TTFTSampleCount,
 		); err != nil {
 			return nil, fmt.Errorf("scan monitor group stats row: %w", err)
 		}

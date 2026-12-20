@@ -32,6 +32,8 @@ func (b *encryptedSSERetryBody) Close() error {
 func TestForwardEncryptedContentSSERetry(t *testing.T) {
 	const singleInput = `[{"type":"reasoning","encrypted_content":"synthetic-foreign-cipher","summary":[{"type":"summary_text","text":"keep summary"}]},{"role":"user","content":"continue task"},{"type":"function_call","call_id":"call_history","name":"inspect","arguments":"{}"},{"type":"function_call_output","call_id":"call_history","output":"keep result"}]`
 	const httpFailure = `{"error":{"code":"invalid_encrypted_content","message":"Encrypted reasoning rejected"}}`
+	const toolFailure = `{"code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded. The conversation history carries encrypted reasoning from another line; start a new conversation and retry."}`
+	mixedInput := strings.Replace(singleInput, `"keep result"`, `[{"type":"encrypted_content","encrypted_content":"opaque-tool"}]`, 1)
 	const success = `{"type":"response.completed","response":{"id":"accepted-attempt","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}`
 	failure := encryptedSSERetryEvent(encryptedSSERetryFailure)
 	preamble := encryptedSSERetryEvent(`{"type":"response.created","response":{"id":"rejected-attempt","padding":"` + strings.Repeat("p", 20000) + `"}}`)
@@ -52,6 +54,10 @@ func TestForwardEncryptedContentSSERetry(t *testing.T) {
 		{name: "tool already delivered", first: encryptedSSERetryEvent(`{"type":"response.output_item.added","item":{"type":"function_call","name":"execute","call_id":"call_live","arguments":"{}"}}`) + failure, calls: 1},
 		{name: "reasoning already delivered", first: encryptedSSERetryEvent(`{"type":"response.reasoning_summary_text.delta","delta":"reasoning already visible"}`) + failure, calls: 1},
 		{name: "multiple ciphertexts", input: `[{"type":"reasoning","encrypted_content":"one"},{"type":"reasoning","encrypted_content":"two"},{"role":"user","content":"continue task"}]`, first: failure, calls: 1},
+		{name: "tool rejection SSE", input: mixedInput, first: encryptedSSERetryEvent(`{"type":"response.failed","response":{"error":` + toolFailure + `}}`), calls: 1},
+		{name: "tool rejection HTTP", input: mixedInput, first: `{"error":` + toolFailure + `}`, firstHTTP: true, calls: 1},
+		{name: "ambiguous tool and reasoning", input: mixedInput, first: failure, calls: 1},
+		{name: "tool diagnostic never implicates reasoning", first: encryptedSSERetryEvent(`{"type":"error","error":` + toolFailure + `}`), calls: 1},
 		{name: "only compaction history", input: `[{"type":"compaction","encrypted_content":"only-history"},{"role":"user","content":"continue task"}]`, first: failure, calls: 1},
 		{name: "encrypted agent task", input: `[{"type":"agent_message","encrypted_content":"only-task","content":[{"type":"input_text","text":"readable header"}]}]`, first: failure, calls: 1},
 		{name: "no ciphertext", input: `[{"role":"user","content":"continue task"}]`, first: failure, calls: 1},

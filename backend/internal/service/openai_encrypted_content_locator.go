@@ -73,6 +73,11 @@ func openAIRejectedEncryptedDigests(body, rejection []byte) []string {
 	if !isOpenAIInvalidEncryptedContentError(code, message) || !openAIEncryptedJSONUnambiguous(body) {
 		return nil
 	}
+	// This provider diagnostic identifies encrypted tool output. It cannot be
+	// attributed to an unrelated reasoning ciphertext in the same input.
+	if strings.Contains(strings.ToLower(message), "encrypted function output") {
+		return nil
+	}
 	match := openAIEncryptedLocator.FindStringSubmatch(message)
 	// Preserve the legacy single-item generic-code recovery. If a locator is
 	// present but malformed, do not silently fall back to that policy.
@@ -103,14 +108,28 @@ func openAIRejectedEncryptedDigests(body, rejection []byte) []string {
 			ids[id] = true
 		}
 		e := item.Get("encrypted_content")
-		if !e.Exists() || e.Type == gjson.Null {
-			return
-		}
-		if e.Type != gjson.String || e.String() == "" || kind != "reasoning" {
+		if e.Exists() && e.Type != gjson.Null && (e.Type != gjson.String || e.String() == "" || kind != "reasoning") {
 			unsafe = true
 			return
 		}
-		candidates = append(candidates, e.String())
+		if e.Type == gjson.String && e.String() != "" {
+			candidates = append(candidates, e.String())
+		}
+		// Encrypted function arguments, tool results, or nested encrypted
+		// message parts make the rejection ambiguous even if one reasoning
+		// ciphertext is present at the same time.
+		if kind != "reasoning" && openAIInputItemHasOpaqueEncryptedContent(item, 0) {
+			unsafe = true
+			return
+		}
+		if kind == "reasoning" {
+			for _, field := range []string{"content", "output", "encrypted_function_args"} {
+				if openAIInputItemHasOpaqueEncryptedContent(item.Get(field), 0) {
+					unsafe = true
+					return
+				}
+			}
+		}
 	}
 	if input.IsArray() {
 		input.ForEach(func(_, item gjson.Result) bool { visit(item); return true })

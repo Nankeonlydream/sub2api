@@ -1,34 +1,54 @@
 <template>
-  <!-- 与 V2 被动监控卡片同款：无图标、小号标签、数值和单位同字号 -->
-  <dl class="mt-5 grid grid-cols-2 gap-2">
+  <div class="mt-5 grid grid-cols-2 gap-2">
     <div
-      v-for="metric in metrics"
-      :key="metric.label"
-      class="min-w-0 rounded-2xl border border-gray-100 bg-gray-50/70 px-2.5 py-3 dark:border-dark-700/60 dark:bg-dark-900/40"
-      data-testid="monitor-metric"
+      class="flex min-w-0 flex-col rounded-xl p-3 bg-gray-50/80 dark:bg-dark-900/40 border border-gray-100 dark:border-dark-700/50"
     >
-      <dt class="truncate text-[10px] tracking-wide text-gray-500 dark:text-gray-400" :title="metric.label">
-        {{ metric.label }}
-      </dt>
-      <dd
-        class="mt-1.5 font-mono text-base font-semibold tabular-nums"
-        :class="metric.valueClass || 'text-gray-800 dark:text-gray-100'"
+      <div
+        class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400"
       >
-        {{ metric.value }}{{ metric.unit }}
-      </dd>
+        <Icon :name="primaryIcon" size="xs" class="shrink-0" />
+        <span>{{ primaryLabel }}</span>
+      </div>
+      <div class="mt-auto pt-1.5 text-lg font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+        {{ primaryValue }}<span v-if="primaryUnit" class="text-xs font-normal text-gray-400 ml-0.5">{{ primaryUnit }}</span>
+      </div>
     </div>
-  </dl>
+    <div
+      class="flex min-w-0 flex-col rounded-xl p-3 bg-gray-50/80 dark:bg-dark-900/40 border border-gray-100 dark:border-dark-700/50"
+    >
+      <div
+        class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400"
+      >
+        <Icon :name="secondaryIcon" size="xs" class="shrink-0" />
+        <span>{{ secondaryLabel }}</span>
+      </div>
+      <div
+        v-if="secondaryCaption"
+        class="mt-1 text-[10px] leading-tight tabular-nums"
+        :class="secondaryCaptionWarning ? 'text-amber-700 dark:text-amber-300' : 'text-gray-500 dark:text-gray-400'"
+      >
+        {{ secondaryCaption }}
+      </div>
+      <div class="mt-auto pt-1.5 text-lg font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+        {{ secondaryValue }}<span v-if="secondaryUnit" class="text-xs font-normal text-gray-400 ml-0.5">{{ secondaryUnit }}</span>
+      </div>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
-export interface MonitorMetricItem {
-  label: string
-  value: string
-  unit: string
-  valueClass?: string
-}
+import Icon from '@/components/icons/Icon.vue'
 
 defineProps<{
-  metrics: MonitorMetricItem[]
+  primaryLabel: string
+  primaryValue: string
+  primaryUnit: string
+  primaryIcon: 'bolt' | 'globe' | 'clock' | 'link'
+  secondaryLabel: string
+  secondaryValue: string
+  secondaryUnit: string
+  secondaryIcon: 'bolt' | 'globe' | 'clock' | 'link'
+  secondaryCaption?: string
+  secondaryCaptionWarning?: boolean
 }>()
 </script>

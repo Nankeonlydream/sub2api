@@ -9,7 +9,18 @@ import (
 )
 
 func TestOpenAIGatewayService_SelectAccountWithScheduler_EncryptedStickyKeepsTTFT(t *testing.T) {
-	ctx := WithOpenAIEncryptedReasoningAffinity(context.Background(), []byte(`{"input":[{"type":"reasoning","encrypted_content":"synthetic"}]}`))
+	for name, input := range map[string]string{
+		"reasoning": `[{"type":"reasoning","encrypted_content":"synthetic"}]`,
+		"tool":      `[{"type":"function_call_output","call_id":"c1","output":[{"type":"input_text","text":"header"},{"type":"encrypted_content","encrypted_content":"synthetic"}]}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkEncryptedStickyTTFT(t, WithOpenAIEncryptedReasoningAffinity(context.Background(), []byte(`{"input":`+input+`}`)))
+		})
+	}
+}
+
+func checkEncryptedStickyTTFT(t *testing.T, ctx context.Context) {
+	t.Helper()
 	groupID := int64(10101)
 	accounts := []Account{
 		{
@@ -271,6 +282,11 @@ func TestEncryptedStickyDetection(t *testing.T) {
 		{`{"input":[{"type":"reasoning","encrypted_content":""}]}`, false},
 		{`{"input":[{"type":"compaction","encrypted_content":"history"}]}`, false},
 		{`{"input":[{"type":"agent_message","encrypted_content":"task"}]}`, false},
+		{`{"input":{"type":"custom_tool_call_output","output":[{"type":"encrypted_content","encrypted_content":"result"}]}}`, true},
+		{`{"input":[{"type":"function_call_output","output":[{"type":"encrypted_content","encrypted_\u0063ontent":"result"}]}]}`, true},
+		{`{"input":[{"type":"function_call_output","output":[{"type":"encrypted_content","encrypted_content":""}]}]}`, false},
+		{`{"input":[{"type":"function_call_output","output":[{"type":"input_text","text":"encrypted_content"}]}]}`, false},
+		{`{"input":[{"type":"function_call_output","output":"encrypted_content"}]}`, false},
 		{`{"input":[{"role":"user","content":"encrypted_content"}]}`, false},
 	} {
 		ctx := WithOpenAIEncryptedReasoningAffinity(context.Background(), []byte(tc.body))

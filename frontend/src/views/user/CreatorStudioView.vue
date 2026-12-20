@@ -1924,6 +1924,10 @@ const videoAspectOptions = [
   { value: '2:3', label: '2:3 竖向' },
   { value: '21:9', label: '21:9 超宽' },
 ]
+const zenVeoExtraAspectOptions = [
+  { value: '9:21', label: '9:21 超长竖屏' },
+  { value: 'auto', label: '自动' },
+]
 const GROK_VIDEO_ASPECT_RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3']
 
 const image2RatioOptions = [
@@ -2432,11 +2436,12 @@ const selectedSeedanceTier = computed(() => studioMode.value === 'video' ? seeda
 const selectedMiniMaxTier = computed(() => studioMode.value === 'video' ? miniMaxH3Tier(selectedModel.value) : null)
 const selectedMiniMaxTierHint = computed(() => selectedMiniMaxTier.value ? miniMaxTierHint(selectedMiniMaxTier.value) : '')
 const videoAspectRatios = computed(() => selectedVideoRelayTier.value
-  ? selectedVideoRelayTier.value.aspectRatios || MINIMAX_H3_ASPECT_RATIOS
+  ? [...(selectedVideoRelayTier.value.aspectRatios || MINIMAX_H3_ASPECT_RATIOS), ...(selectedModel.value.toLowerCase().startsWith('zenveo-') ? ['auto'] : [])]
   : GROK_VIDEO_ASPECT_RATIOS)
 // Grok lists its unsupported ratios (21:9) disabled; relay tiers list only their own.
 const videoAspectChoices = computed(() => selectedVideoRelayTier.value
-  ? videoAspectOptions.filter(option => videoAspectRatios.value.includes(option.value))
+  ? [...videoAspectOptions, ...(selectedModel.value.toLowerCase().startsWith('zenveo-') ? zenVeoExtraAspectOptions : [])]
+      .filter(option => videoAspectRatios.value.includes(option.value))
   : videoAspectOptions)
 const firstFrameVideoSupported = computed(() => supportsFirstFrameVideo(selectedModel.value))
 const referenceVideoSupported = computed(() => supportsReferenceVideo(selectedModel.value))
@@ -4054,7 +4059,7 @@ function confirmImageSize() {
 }
 
 function videoAspectLabel(ratio: string) {
-  return videoAspectOptions.find(option => option.value === ratio)?.label || ratio
+  return [...videoAspectOptions, ...zenVeoExtraAspectOptions].find(option => option.value === ratio)?.label || ratio
 }
 
 function openVideoParamsDialog() {
@@ -4072,6 +4077,7 @@ function confirmVideoParams() {
 }
 
 function ratioShapeStyle(ratio: string) {
+  if (ratio === 'auto') return { width: '8px', height: '30px' }
   const [width, height] = ratio.split(':').map(Number)
   if (!width || !height) return undefined
   const maxWidth = 36

@@ -63,6 +63,7 @@ describe('MonitorCardGrid sections', () => {
     const sections = wrapper.findAll('[data-testid="monitor-section"]')
     expect(sections).toHaveLength(2)
     expect(sections[0].find('h2').text()).toBe('GPT')
+    expect(sections[0].findComponent(MonitorCard).text()).not.toContain('GPT')
     expect(sections[0].findAllComponents(MonitorCard).map(c => c.props('item').id)).toEqual([1, 3])
     expect(sections[1].find('h2').text()).toBe('Claude')
   })

@@ -25,7 +25,7 @@ func (r zenCatalogRepo) GetValue(_ context.Context, k string) (string, error) {
 }
 func (r zenCatalogRepo) Set(_ context.Context, k, v string) error { r.values[k] = v; return nil }
 
-func TestZenVeoSavedCatalogInheritsOnlyMatchingRatios(t *testing.T) {
+func TestZenVeoSavedCatalogDefaultsToUpstreamRatiosAndPreservesOverrides(t *testing.T) {
 	e := zenVeoVideoModels["zenveo-按条sd2.0-720"]
 	e.AspectRatios = nil
 	repo := zenCatalogRepo{values: map[string]string{}}
@@ -40,12 +40,12 @@ func TestZenVeoSavedCatalogInheritsOnlyMatchingRatios(t *testing.T) {
 		require.Len(t, got.Entries, 1)
 		require.Equal(t, want, got.Entries[0].AspectRatios)
 	}
-	check([]string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"})
+	check([]string{"1:1", "3:4", "4:3", "16:9", "9:16", "21:9", "9:21"})
 	e.AspectRatios = []string{"9:16"}
 	check(e.AspectRatios)
 	e.AspectRatios = nil
 	e.UpstreamModel = "Different-Route"
-	check(nil)
+	check([]string{"1:1", "3:4", "4:3", "16:9", "9:16", "21:9", "9:21"})
 }
 
 func TestZenVeoCatalogRenameReloadAndRetire(t *testing.T) {

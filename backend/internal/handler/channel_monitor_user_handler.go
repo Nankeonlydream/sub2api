@@ -83,6 +83,8 @@ type channelMonitorUserListItem struct {
 	PassiveAvailability *float64 `json:"passive_availability"`
 	// TTFTP50Ms 同窗口真实流量首 Token P50（毫秒），无样本为 null。
 	TTFTP50Ms *int64 `json:"ttft_p50_ms"`
+	// TTFTSampleCount 用于计算 P50 的样本数，统计不可用时为 null。
+	TTFTSampleCount *int64 `json:"ttft_sample_count"`
 	// GroupRateMultiplier 探测 key 所属分组倍率；用户有专属倍率时显示专属值，无法解析分组为 null。
 	GroupRateMultiplier *float64 `json:"group_rate_multiplier"`
 	// LatestQuota 主模型最近配额快照；channel_monitor_show_quota=false 时
@@ -150,6 +152,7 @@ func userMonitorViewToItem(v *service.UserMonitorView, includeQuota bool, userRa
 		CacheRate5m:          v.CacheRate5m,
 		PassiveAvailability:  v.PassiveAvailability,
 		TTFTP50Ms:            v.TTFTP50Ms,
+		TTFTSampleCount:      v.TTFTSampleCount,
 	}
 	if v.GroupRateMultiplier != nil {
 		rate := *v.GroupRateMultiplier

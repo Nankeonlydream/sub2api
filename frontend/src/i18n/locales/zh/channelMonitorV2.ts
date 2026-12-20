@@ -7,6 +7,7 @@ export default {
         "showCards": "卡片视图",
         "showAnalytics": "详细数据",
         "passive": "V2 被动用量 · 缓存率与可用率",
+        "groupCount": "{count} 个分组",
         "groupRate": "分组倍率 {value}x",
         "cache": "缓存率",
         "availability": "可用率",

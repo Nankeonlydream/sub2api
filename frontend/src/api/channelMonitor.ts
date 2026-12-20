@@ -39,6 +39,8 @@ export interface UserMonitorView {
   passive_availability?: number | null
   /** 同分组同模型近 1 小时真实请求首 Token P50（毫秒），无样本为 null。 */
   ttft_p50_ms?: number | null
+  /** 用于计算首 Token P50 的样本数，统计不可用时为 null。 */
+  ttft_sample_count?: number | null
   /** 探测 key 所属分组倍率（用户有专属倍率时为专属值），无法解析分组为 null。 */
   group_rate_multiplier?: number | null
   /**
