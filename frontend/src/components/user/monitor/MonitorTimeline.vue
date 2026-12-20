@@ -4,7 +4,7 @@
       class="flex justify-between text-[10px] text-gray-500 dark:text-gray-400 mb-2"
     >
       <span>{{ t('monitorCommon.history60pts', { n: length }) }}</span>
-      <span class="tabular-nums">{{ t('monitorCommon.nextUpdateIn', { n: countdownSeconds }) }}</span>
+      <span v-if="countdownSeconds != null" class="tabular-nums">{{ t('monitorCommon.nextUpdateIn', { n: countdownSeconds }) }}</span>
     </div>
 
     <div
@@ -40,11 +40,12 @@ import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 
 const props = withDefaults(defineProps<{
   buckets?: MonitorTimelinePoint[]
-  countdownSeconds: number
+  countdownSeconds?: number | null
   length?: number
   maintenance?: boolean
 }>(), {
   buckets: () => [],
+  countdownSeconds: null,
   length: 60,
   maintenance: false,
 })

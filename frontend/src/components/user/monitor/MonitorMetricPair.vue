@@ -1,6 +1,6 @@
 <template>
   <!-- 与 V2 被动监控卡片同款：无图标、小号标签、数值和单位同字号 -->
-  <dl class="mt-5 grid grid-cols-3 gap-2">
+  <dl class="mt-5 grid grid-cols-2 gap-2">
     <div
       v-for="metric in metrics"
       :key="metric.label"

@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { UserMonitorView } from '@/api/channelMonitor'
+import type { UserMonitorDetail, UserMonitorView } from '@/api/channelMonitor'
 import MonitorCardGrid from '../monitor/MonitorCardGrid.vue'
 import MonitorCard from '../monitor/MonitorCard.vue'
 
@@ -37,9 +37,13 @@ function makeItem(overrides: Partial<UserMonitorView> = {}): UserMonitorView {
   }
 }
 
-function mountGrid(items: UserMonitorView[]) {
+function mountGrid(
+  items: UserMonitorView[],
+  window: '7d' | '15d' | '30d' = '7d',
+  detailCache: Record<number, UserMonitorDetail> = {},
+) {
   return mount(MonitorCardGrid, {
-    props: { items, countdownSeconds: 0, loading: false },
+    props: { items, window, countdownSeconds: 0, loading: false, detailCache },
     global: {
       stubs: {
         MonitorMetricPair: true,
@@ -89,6 +93,31 @@ describe('MonitorCardGrid sections', () => {
     expect(badges).toHaveLength(1)
     expect(badges[0].text()).toBe('monitorCommon.groupMultiplier 0.035x')
     expect(wrapper.find('[data-testid="monitor-section-count"]').text()).toBe('monitorCommon.sectionModelCount:{"n":2}')
+  })
+
+  it('uses cached detail availability for the selected 15-day window', () => {
+    const wrapper = mountGrid(
+      [makeItem({ id: 17, primary_model: 'gpt-6.3-astra' })],
+      '15d',
+      {
+        17: {
+          id: 17,
+          name: 'monitor',
+          provider: 'openai',
+          group_name: '',
+          models: [{
+            model: 'gpt-6.3-astra',
+            latest_status: 'operational',
+            latest_latency_ms: 100,
+            availability_7d: 100,
+            availability_15d: 92.5,
+            availability_30d: 90,
+            avg_latency_7d_ms: 100,
+          }],
+        },
+      },
+    )
+    expect(wrapper.findComponent(MonitorCard).props('availabilityValue')).toBe(92.5)
   })
 
   it('shows a range when cards in one section resolve different multipliers', () => {

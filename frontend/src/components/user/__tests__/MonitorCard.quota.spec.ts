@@ -41,6 +41,8 @@ function mountCard(item: UserMonitorView) {
   return mount(MonitorCard, {
     props: {
       item,
+      window: '7d',
+      availabilityValue: item.availability_7d,
       countdownSeconds: 0,
     },
     global: {

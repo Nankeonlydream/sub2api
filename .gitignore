@@ -266,3 +266,5 @@ backend/internal/service/data/
 !docs/gemini-upstream-protocols.md
 .DS_Store
 node_modules/
+
+!docs/pricing/
