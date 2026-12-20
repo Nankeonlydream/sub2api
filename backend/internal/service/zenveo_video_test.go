@@ -4,11 +4,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -116,30 +119,6 @@ func TestZenVeoCatalogPricesAndLimits(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestZenVeoAspectRatioOverrideIsScopedAndForwarded(t *testing.T) {
-	const model = "zenveo-按条sd2.0-720"
-	const upstreamModel = "按条sd2.0-720"
-	var entry *SeedanceCatalogEntry
-	for i := range zenVeoVideoEntries {
-		if zenVeoVideoEntries[i].Model == model {
-			entry = &zenVeoVideoEntries[i].SeedanceCatalogEntry
-			break
-		}
-	}
-	require.NotNil(t, entry)
-	require.Equal(t, []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}, entry.AspectRatios)
-
-	account := seedanceVideoTestAccount(model)
-	account.Credentials["base_url"] = "https://zenveo.vip/v1/"
-	account.Credentials["model_mapping"] = map[string]any{model: upstreamModel}
-	result := &OpenAIForwardResult{}
-	body, err := prepareZenVeoVideoCreate(account, []byte(`{"model":"zenveo-按条sd2.0-720","prompt":"waves","duration":5,"aspect_ratio":"21:9"}`), result)
-	require.NoError(t, err)
-	require.JSONEq(t, `{"model":"按条sd2.0-720","prompt":"waves","seconds":5,"ratio":"21:9","resolution":"720p"}`, string(body))
-	require.Equal(t, model, result.BillingModel)
-	require.Equal(t, upstreamModel, result.UpstreamModel)
-}
-
 func TestZenVeoStatusContentAndSettlement(t *testing.T) {
 	a := zenTestAccount()
 	up := &grokMediaContentUpstreamStub{}
@@ -186,95 +165,150 @@ func TestZenVeoStatusContentAndSettlement(t *testing.T) {
 	require.False(t, result.VideoContentDelivered)
 }
 
-func zenH3TestAccount() *Account {
-	a := zenTestAccount()
-	a.Platform = PlatformMiniMax
-	a.Credentials["base_url"] = "https://www.v6k.top"
-	a.Credentials["model_mapping"] = map[string]any{"zenveo-h3-768": "H3-768", "zenveo-h3-2k": "H3-2K", zenTestModel: zenTestUpstream}
-	return a
+func TestZenVeoContentProxiesSignedVideoOnly(t *testing.T) {
+	const location = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/video?sig=private"
+	for _, tc := range []struct {
+		name, location, kind, header string
+		status                       int
+		wantError                    bool
+	}{
+		{"complete", location, "video/mp4", "", 200, false},
+		{"range", location, "video/mp4", "bytes=0-3", 206, false},
+		{"unexpected partial", location, "video/mp4", "", 206, true},
+		{"expired", location, "text/html", "", 403, true},
+		{"second redirect", location, "video/mp4", "", 302, true},
+		{"invalid body", location, "application/json", "", 200, true},
+		{"untrusted", "https://example.com/file", "video/mp4", "", 0, true},
+		{"private", "https://127.0.0.1/file", "video/mp4", "", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse("")}
+			up.response.StatusCode = 307
+			up.response.Header.Set("Location", tc.location)
+			svc := OpenAIGatewayService{httpUpstream: up}
+			relay := zenVeoVideoRelay
+			client := NewVideoTaskMediaClient()
+			calls := 0
+			client.Transport = videoMediaRoundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, location, r.URL.String())
+				require.Equal(t, tc.header, r.Header.Get("Range"))
+				for _, h := range []string{"Cookie", "Authorization", "X-Sub2API-Creator"} {
+					require.Empty(t, r.Header.Get(h))
+				}
+				resp := grokMediaContentStatusResponse("data")
+				resp.StatusCode = tc.status
+				resp.ContentLength = 4
+				resp.Header.Set("Content-Type", tc.kind)
+				if tc.status == 302 {
+					resp.Header.Set("Location", "https://elsewhere.example")
+				}
+				if tc.status == 206 {
+					resp.Header.Set("Content-Range", "bytes 0-3/8")
+				}
+				return resp, nil
+			})
+			relay.StreamRedirect = func(ctx context.Context, c *gin.Context, loc string) (bool, error) {
+				return streamZenVeoContent(ctx, c, loc, client)
+			}
+			c, w := grokMediaContentTestContext(http.MethodGet, "/v1/videos/vid_123/content", map[string]string{"Range": tc.header, "Authorization": "Bearer client", "X-Sub2API-Creator": "video", "Cookie": "client"})
+			res, err := svc.forwardOpenAIVideosRelay(context.Background(), c, relay, zenTestAccount(), SeedanceVideoEndpointContent, "seedance-video:vid_123", nil)
+			require.Equal(t, tc.status != 0, calls == 1)
+			require.Empty(t, w.Header().Get("Location"))
+			require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+			if tc.wantError {
+				require.Error(t, err)
+				require.NotContains(t, err.Error(), "sig=")
+				require.Nil(t, res)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.status, w.Code)
+			require.Equal(t, "data", w.Body.String())
+			require.Equal(t, tc.status == 200, res.VideoContentDelivered)
+		})
+	}
 }
 
-func TestZenVeoMiniMaxCatalogAndPricing(t *testing.T) {
-	a := zenH3TestAccount()
-	const mixed = `{"data":[{"id":"TTseadanco2.5-720"},{"id":"H3-768"},{"id":"H3-2K"},{"id":"minimax_h3-768p"},{"id":"grok-imagine-video"}]}`
-	up := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(mixed)}
-	syncer := AccountTestService{cfg: &config.Config{}, httpUpstream: up}
-	catalog, err := syncer.SyncUpstreamModelCatalog(context.Background(), a)
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"zenveo-h3-768": "H3-768", "zenveo-h3-2k": "H3-2K"}, catalog.ModelMapping)
-	up.response = grokMediaContentStatusResponse(mixed)
-	seed, err := syncer.SyncUpstreamModelCatalog(context.Background(), zenTestAccount())
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{zenTestModel: zenTestUpstream}, seed.ModelMapping)
-	require.False(t, a.IsModelSupported(zenTestModel))
-	require.False(t, IsSeedanceVideoModel("zenveo-h3-768"))
-	require.True(t, a.IsModelSupported("zenveo-h3-2k"))
-	id := int64(6)
-	require.ElementsMatch(t, []string{"zenveo-h3-768", "zenveo-h3-2k"}, availableModelsFromAccounts([]Account{*a}, &id, PlatformMiniMax))
-	rates := map[string]float64{"zenveo-h3-768": 0.20, "zenveo-h3-2k": 0.26}
-	key := &APIKey{GroupID: &id, Group: &Group{ID: id, Platform: PlatformMiniMax, RateMultiplier: 1, VideoModelPrices: NormalizeVideoModelPrices(map[string]map[string]float64{MiniMaxH3PriceFamily: rates})}}
-	svc := &OpenAIGatewayService{billingService: &BillingService{}}
-	entries := CurrentMiniMaxCatalog().ZenVeoEntries
-	require.Len(t, entries, 2)
-	for _, e := range entries {
-		q, err := svc.CreatorVideoPricing(context.Background(), key, 1, e.Model)
-		require.NoError(t, err)
-		require.Nil(t, q.Prices[e.Resolution][3])
-		for d := 5; d <= 15; d++ {
-			require.InDelta(t, rates[e.Model]*float64(d), *q.Prices[e.Resolution][d-1], 1e-9)
-		}
+func TestZenVeoReferenceMediaRelay(t *testing.T) {
+	// Signatures from locally generated MP4 and WAV files.
+	const video = "data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAA2RtZGF0"
+	const audio = "data:audio/wav;base64,UklGRhaKAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAATElTVBoAAABJTkZP"
+	const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	const prefix = `{"model":"` + zenTestModel + `","prompt":"test","seconds":6,"images":["` + image + `"],`
+	body := []byte(prefix + `"videos":["` + video + `"],"audios":["` + audio + `"]}`)
+	up := &grokMediaContentUpstreamStub{responses: []*http.Response{
+		grokMediaContentStatusResponse(`{"url":"https://cdn.example/1"}`),
+		grokMediaContentStatusResponse(`{"url":"https://cdn.example/2"}`),
+		grokMediaContentStatusResponse(`{"url":"https://cdn.example/3"}`),
+		grokMediaContentStatusResponse(`{"id":"test","status":"queued"}`),
+	}}
+	send := func(payload []byte) error {
+		c, _ := grokMediaContentTestContext(http.MethodPost, "/v1/videos", nil)
+		svc := OpenAIGatewayService{httpUpstream: up}
+		_, err := svc.ForwardSeedanceVideo(context.Background(), c, zenTestAccount(), SeedanceVideoEndpointCreate, "", payload)
+		return err
 	}
-	for _, field := range []string{`"seconds":4`, `"seconds":16`, `"seconds":5,"duration":6`, `"resolution":"2K"`, `"videos":["https://v.example/clip"]`, `"images":["https://i.example/1","https://i.example/2","https://i.example/3","https://i.example/4","https://i.example/5","https://i.example/6"]`} {
-		_, err := ParseMiniMaxH3Request([]byte(`{"model":"zenveo-h3-768","prompt":"waves",` + field + `}`))
-		require.Error(t, err, field)
-	}
-}
-
-func TestZenVeoMiniMaxVideoFlow(t *testing.T) {
-	a := zenH3TestAccount()
-	up := &grokMediaContentUpstreamStub{responses: []*http.Response{grokMediaContentStatusResponse(`{"url":"https://img.example/ref.png"}`), grokMediaContentStatusResponse(`{"id":"vid_123","status":"queued","model":"H3-2K"}`)}}
-	svc := OpenAIGatewayService{httpUpstream: up, accountRepo: &openAIRecordUsageAccountRepoStub{account: a}}
-	c, w := grokMediaContentTestContext(http.MethodPost, "/v1/videos", nil)
-	ctx := context.Background()
-	body := []byte(`{"model":"zenveo-h3-2k","resolution":"1440p","prompt":"waves","seconds":8,"aspect_ratio":"9:16","images":["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="]}`)
-	legacy := zenH3TestAccount()
-	legacy.Credentials["base_url"] = "https://relay.example"
-	_, err := svc.ForwardMiniMaxH3(ctx, c, legacy, MiniMaxH3EndpointCreate, "", body)
-	require.Error(t, err)
-	require.Empty(t, up.requests)
-	result, err := svc.ForwardMiniMaxH3(ctx, c, a, MiniMaxH3EndpointCreate, "", body)
-	require.NoError(t, err)
-	require.Len(t, up.requests, 2)
-	require.Equal(t, "/v1/media", up.requests[0].URL.Path)
+	require.NoError(t, send(body))
+	require.Len(t, up.requests, 4)
 	data, err := io.ReadAll(up.request.Body)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"model":"H3-2K","prompt":"waves","seconds":8,"ratio":"9:16","images":["https://img.example/ref.png"]}`, string(data))
-	require.Equal(t, "zenveo-h3-2k", result.BillingModel)
-	require.Equal(t, "zenveo-h3-2k", gjson.Get(w.Body.String(), "model").String())
-	require.Equal(t, MiniMaxH3TaskKey("vid_123"), result.ResponseID)
-	task := relaySettlementFixture()
-	task.TaskID = result.ResponseID
-	task.Pending.Model = result.BillingModel
-	const done = `{"id":"vid_123","status":"completed"}`
-	up.response = grokMediaContentStatusResponse(done)
-	state, err := svc.pollRelayVideoSettlement(ctx, task)
+	for i, tt := range []struct{ field, mime, ext, url string }{
+		{"images", "image/png", ".png", "https://cdn.example/1"},
+		{"videos", "video/mp4", ".mp4", "https://cdn.example/2"},
+		{"audios", "audio/wav", ".wav", "https://cdn.example/3"},
+	} {
+		r := up.requests[i]
+		require.Equal(t, "/v1/media", r.URL.Path)
+		f, h, err := r.FormFile("file")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		require.Equal(t, "reference"+tt.ext, h.Filename)
+		require.Equal(t, tt.mime, h.Header.Get("Content-Type"))
+		require.Equal(t, tt.url, gjson.GetBytes(data, tt.field+".0").String())
+	}
+	require.NotContains(t, string(data), "base64")
+	up = &grokMediaContentUpstreamStub{}
+	for _, invalid := range []string{
+		`"audios":["` + video + `"]`,
+		`"videos":["data:video/mp4;base64,UklGRhaKAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAATElTVBoAAABJTkZP"]`,
+		`"audios":["data:audio/wav;base64,AAAA"]`,
+		`"videos":[` + strings.Repeat(`"https://cdn.example/1",`, 10) + `"https://cdn.example/2"]`,
+	} {
+		require.Error(t, send([]byte(prefix+invalid+"}")))
+		require.Empty(t, up.requests)
+	}
+	up.response = grokMediaContentStatusResponse(`{"error":"failed"}`)
+	require.ErrorIs(t, send(body), ErrZenVeoReferenceUpload)
+	require.Len(t, up.requests, 1)
+	require.Equal(t, "/v1/media", up.request.URL.Path)
+	entries, err := json.Marshal(CurrentSeedanceCatalog().ZenVeoEntries)
 	require.NoError(t, err)
-	require.Equal(t, "complete", state)
-	up.response = grokMediaContentStatusResponse(done)
-	c, w = grokMediaContentTestContext(http.MethodGet, "/v1/videos/vid_123", nil)
-	result, err = svc.ForwardMiniMaxH3(ctx, c, a, MiniMaxH3EndpointStatus, task.TaskID, nil)
+	require.NotContains(t, string(entries), "upstream_model")
+	require.Contains(t, string(entries), "max_reference_videos")
+	require.Contains(t, string(entries), "max_reference_audios")
+}
+
+func TestZenVeoAspectRatioOverrideIsScopedAndForwarded(t *testing.T) {
+	const model = "zenveo-按条sd2.0-720"
+	const upstreamModel = "按条sd2.0-720"
+	var entry *SeedanceCatalogEntry
+	for i := range zenVeoVideoEntries {
+		if zenVeoVideoEntries[i].Model == model {
+			entry = &zenVeoVideoEntries[i].SeedanceCatalogEntry
+			break
+		}
+	}
+	require.NotNil(t, entry)
+	require.Equal(t, []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}, entry.AspectRatios)
+
+	account := seedanceVideoTestAccount(model)
+	account.Credentials["base_url"] = "https://zenveo.vip/v1/"
+	account.Credentials["model_mapping"] = map[string]any{model: upstreamModel}
+	result := &OpenAIForwardResult{}
+	body, err := prepareZenVeoVideoCreate(account, []byte(`{"model":"zenveo-按条sd2.0-720","prompt":"waves","duration":5,"aspect_ratio":"21:9"}`), result)
 	require.NoError(t, err)
-	require.Equal(t, 1, result.VideoCount)
-	require.Equal(t, "/v1/videos/vid_123/content", gjson.Get(w.Body.String(), "url").String())
-	up.response = grokMediaContentStatusResponse("test")
-	up.response.StatusCode = 206
-	up.response.ContentLength = 4
-	up.response.Header.Set("Content-Range", "bytes 0-3/8")
-	up.response.Header.Set("Content-Type", "video/mp4")
-	c, w = grokMediaContentTestContext(http.MethodGet, "/v1/videos/vid_123/content", map[string]string{"Range": "bytes=0-3"})
-	_, err = svc.ForwardMiniMaxH3(ctx, c, a, MiniMaxH3EndpointContent, task.TaskID, nil)
-	require.NoError(t, err)
-	require.Equal(t, "bytes=0-3", up.request.Header.Get("Range"))
-	require.Equal(t, 206, w.Code)
-	require.Equal(t, "test", w.Body.String())
+	require.JSONEq(t, `{"model":"按条sd2.0-720","prompt":"waves","seconds":5,"ratio":"21:9","resolution":"720p"}`, string(body))
+	require.Equal(t, model, result.BillingModel)
+	require.Equal(t, upstreamModel, result.UpstreamModel)
 }

@@ -72,6 +72,11 @@ func (s *AccountTestService) SyncUpstreamModelCatalogWithOptions(ctx context.Con
 	if options.Automatic && account.Type == AccountTypeOAuth && account.GetCredential(OpenAIModelMappingModeKey) == "whitelist" && len(rawUpstreamModelMapping(account)) > 0 {
 		return skippedUpstreamModelSync("account_policy", nil), nil
 	}
+	// ZenVeo models require an explicit review. Opening an account list must
+	// never publish a newly saved model or drop a temporarily invisible ID.
+	if options.Automatic && isZenVeoVideoAccount(account) {
+		return skippedUpstreamModelSync("account_policy", nil), nil
+	}
 	if options.Automatic && !account.ModelWhitelistAutoSyncEnabled() {
 		return skippedUpstreamModelSync("disabled", nil), nil
 	}

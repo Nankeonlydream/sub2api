@@ -9,6 +9,8 @@ export interface MiniMaxH3Tier {
   perRequest: boolean
   aspectRatios: string[]
   maxReferenceImages: number
+  maxReferenceVideos?: number
+  maxReferenceAudios?: number
   // The upstream fails prompt-only jobs, so text-to-video is not offered.
   requiresReference: boolean
   // User-facing name and one-line explanation, both editable by the admin.
@@ -38,6 +40,9 @@ export interface MiniMaxCatalogEntry {
   allowed_seconds?: number[]
   per_request: boolean
   max_reference_images: number
+  upstream_model?: string
+  max_reference_videos?: number
+  max_reference_audios?: number
   requires_reference: boolean
   // Empty or missing means the default 16:9, 9:16 and 1:1.
   aspect_ratios?: string[]
@@ -57,6 +62,10 @@ const BUILTIN_ENTRIES: MiniMaxCatalogEntry[] = [
   { model: 'xminimex-h3', name: 'MiniMax H3 高清版 2K · 原生不卡脸', note: '原生不卡脸', resolution: '1440p', min_seconds: 5, max_seconds: 15, per_request: false, max_reference_images: 9, requires_reference: false },
 ]
 
+export function isZenH3(model: string) {
+  return model.toLowerCase().startsWith('minimax-h3-zen-')
+}
+
 export function miniMaxEntryToTier(entry: MiniMaxCatalogEntry): MiniMaxH3Tier {
   const name = entry.name || entry.model
   return {
@@ -67,6 +76,10 @@ export function miniMaxEntryToTier(entry: MiniMaxCatalogEntry): MiniMaxH3Tier {
     perRequest: entry.per_request,
     aspectRatios: entry.aspect_ratios?.length ? [...entry.aspect_ratios] : DEFAULT_RATIOS,
     maxReferenceImages: Math.max(0, Number(entry.max_reference_images) || 0),
+    ...(isZenH3(entry.model) ? {
+      maxReferenceVideos: entry.max_reference_videos || 0,
+      maxReferenceAudios: entry.max_reference_audios || 0,
+    } : {}),
     requiresReference: entry.requires_reference,
     name,
     note: entry.note,
@@ -100,7 +113,7 @@ export function miniMaxCatalogModels(): Array<[string, MiniMaxH3Tier]> {
 
 export function miniMaxFallbackModels(): string[] {
   // New routes require confirmed account mappings; never invent them on a failed listing.
-  const first = [...activeTiers.value.keys()].find(model => !model.startsWith('zenveo-'))
+  const first = [...activeTiers.value.keys()].find(model => !model.startsWith('zenveo-') && !isZenH3(model))
   return first ? [first] : []
 }
 
@@ -114,7 +127,7 @@ export function isMiniMaxH3Model(model: string): boolean {
 
 // Retired DeepKey IDs (e.g. MiniMax-H3-933-1440p-10-15s) still name old works.
 export function isLegacyMiniMaxH3Model(model: string): boolean {
-  return /^minimax-h3-/i.test(model.trim().replace(/^models\//i, ''))
+  return /^(?:minimaxh3-768$|xminimex-h3$|minimax-h3-)/i.test(model.trim().replace(/^models\//i, ''))
 }
 
 // One line under the model picker: the note, how it bills, its lengths.
@@ -126,6 +139,6 @@ export function miniMaxTierHint(tier: MiniMaxH3Tier): string {
     tier.note,
     tier.perRequest ? '按条计费' : '按秒计费',
     seconds,
-    ...(tier.requiresReference ? ['需参考图'] : tier.maxReferenceImages ? [] : ['仅文生视频']),
+    ...(tier.requiresReference ? ['需参考图'] : tier.maxReferenceImages || tier.maxReferenceAudios || tier.maxReferenceVideos ? [] : ['仅文生视频']),
   ].filter(Boolean).join(' · ')
 }

@@ -543,7 +543,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		forwardCtx := requestCtx
 		durableRelayCreate := (endpoint == service.MiniMaxH3EndpointCreate || endpoint == service.SeedanceVideoEndpointCreate) &&
-			h.gatewayService.HasRelayVideoSettlementStore()
+			h.gatewayService.UsesRelayVideoSettlement(requestModel)
 		if durableRelayCreate {
 			prefix := "seedance-video:"
 			if endpoint == service.MiniMaxH3EndpointCreate {
@@ -642,6 +642,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			cancelDiscard()
 		}
 		if err != nil {
+			if errors.Is(err, service.ErrZenVeoReferenceUpload) {
+				h.errorResponse(c, http.StatusBadGateway, "api_error", service.ErrZenVeoReferenceUpload.Error())
+				return
+			}
 			var validationErr *service.GrokMediaInputValidationError
 			if errors.As(err, &validationErr) {
 				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", validationErr.Error())

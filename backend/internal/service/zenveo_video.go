@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -56,10 +57,18 @@ func loadZenVeoVideoCatalog() ([]zenVeoVideoEntry, map[string]zenVeoVideoEntry) 
 	return catalog.Entries, models
 }
 
-func zenVeoSeedanceCatalogEntries() []SeedanceCatalogEntry {
-	entries := make([]SeedanceCatalogEntry, 0, len(zenVeoVideoEntries))
-	for _, entry := range zenVeoVideoEntries {
-		entries = append(entries, entry.SeedanceCatalogEntry)
+// ZenVeoCreatorEntry exposes reference limits without exposing the upstream route.
+type ZenVeoCreatorEntry struct {
+	SeedanceCatalogEntry
+	MaxReferenceVideos int `json:"max_reference_videos"`
+	MaxReferenceAudios int `json:"max_reference_audios"`
+}
+
+func zenVeoSeedanceCatalogEntries() []ZenVeoCreatorEntry {
+	catalog := currentZenVeo()
+	entries := make([]ZenVeoCreatorEntry, 0, len(catalog.entries))
+	for _, entry := range catalog.entries {
+		entries = append(entries, ZenVeoCreatorEntry{entry.SeedanceCatalogEntry, entry.MaxReferenceVideos, entry.MaxReferenceAudios})
 	}
 	return entries
 }
@@ -68,32 +77,8 @@ func isZenVeoVideoModelID(model string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), zenVeoModelPrefix)
 }
 
-// The H3 IDs are scoped to MiniMax accounts. Their fixed resolution is
-// selected by the upstream ID (2K corresponds to the studio's 1440p tier).
-var zenVeoH3Entries = []zenVeoVideoEntry{
-	{SeedanceCatalogEntry: SeedanceCatalogEntry{Model: "zenveo-h3-768", Name: "H3 标清版", Resolution: "768p", MinSeconds: 5, MaxSeconds: 15, MaxReferenceImages: 5}, UpstreamModel: "H3-768"},
-	{SeedanceCatalogEntry: SeedanceCatalogEntry{Model: "zenveo-h3-2k", Name: "H3 高清版", Resolution: "1440p", MinSeconds: 5, MaxSeconds: 15, MaxReferenceImages: 9}, UpstreamModel: "H3-2K", MaxReferenceVideos: 3, MaxReferenceAudios: 3},
-}
-
-func zenVeoH3Catalog() []MiniMaxCatalogEntry {
-	entries := make([]MiniMaxCatalogEntry, 0, len(zenVeoH3Entries))
-	for _, e := range zenVeoH3Entries {
-		entries = append(entries, MiniMaxCatalogEntry{Model: e.Model, Name: e.Name, Note: "ZenVeo", Resolution: e.Resolution, MinSeconds: e.MinSeconds, MaxSeconds: e.MaxSeconds, MaxReferenceImages: e.MaxReferenceImages, PerRequest: e.PerRequest})
-	}
-	return entries
-}
-
-func zenVeoH3Entry(model string) (zenVeoVideoEntry, bool) {
-	for _, e := range zenVeoH3Entries {
-		if strings.EqualFold(e.Model, model) {
-			return e, true
-		}
-	}
-	return zenVeoVideoEntry{}, false
-}
-
 func isZenVeoVideoAccount(account *Account) bool {
-	if account == nil || account.Type != AccountTypeAPIKey || (account.Platform != PlatformDeepseek && (account.Platform != PlatformMiniMax || account.IsCodingPlan())) {
+	if account == nil || account.Type != AccountTypeAPIKey || (account.Platform != PlatformDeepseek && account.Platform != PlatformMiniMax) {
 		return false
 	}
 	u, err := url.Parse(strings.TrimSpace(account.GetCredential("base_url")))
@@ -111,16 +96,45 @@ func (a *Account) supportsZenVeoVideoModel(model string) bool {
 	if !isZenVeoVideoAccount(a) {
 		return false
 	}
-	entry, ok := zenVeoVideoModels[model]
 	if a.Platform == PlatformMiniMax {
-		entry, ok = zenVeoH3Entry(model)
+		tier, ok := lookupMiniMaxH3Tier(model)
+		return ok && tier.ZenEntry != nil && a.GetModelMapping()[model] == tier.ZenEntry.UpstreamModel
 	}
+	entry, ok := currentZenVeo().models[model]
 	return ok && a.GetModelMapping()[model] == entry.UpstreamModel
 }
 
-// Sync has two sources: the bundled, priced video capabilities and the current
+// Sync has two sources: the managed video capabilities and the current
 // key's live allowlist. Neither can independently enable a CatBee model.
 func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, account *Account) (*UpstreamModelCatalog, error) {
+	seen, err := s.zenVeoIDs(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	if seen == nil {
+		return skippedUpstreamModelSync("unverified_catalog", nil), nil
+	}
+	entries := currentZenVeo().entries
+	if account.Platform == PlatformMiniMax {
+		entries = zenH3Entries()
+	}
+	models := make([]string, 0, len(entries))
+	mapping := make(map[string]string)
+	for _, entry := range entries {
+		if seen[entry.UpstreamModel] {
+			models = append(models, entry.UpstreamModel)
+			mapping[entry.Model] = entry.UpstreamModel
+		}
+	}
+	if len(mapping) == 0 {
+		// An empty replacement must not leave a DeepSeek account with its
+		// generic model defaults or hide every model after a Key scope change.
+		return skippedUpstreamModelSync("empty", nil), nil
+	}
+	slices.Sort(models)
+	return &UpstreamModelCatalog{Models: slices.Compact(models), ModelMapping: mapping, DiscoverySource: "upstream"}, nil
+}
+func (s *AccountTestService) zenVeoIDs(ctx context.Context, account *Account) (map[string]bool, error) {
 	if err := account.ValidateInitialProxy(); err != nil {
 		return nil, err
 	}
@@ -145,14 +159,16 @@ func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, a
 	}
 	var response struct {
 		Data          []struct{ ID string } `json:"data"`
+		Success       *bool                 `json:"success"`
+		Next          string                `json:"next_page_token"`
 		HasMore       bool                  `json:"has_more"`
 		NextPageToken string                `json:"nextPageToken"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil || response.Data == nil {
 		return nil, newUpstreamModelSyncUpstreamError("Invalid ZenVeo model list response", err)
 	}
-	if response.HasMore || response.NextPageToken != "" {
-		return skippedUpstreamModelSync("unverified_catalog", nil), nil
+	if (response.Success != nil && !*response.Success) || response.Next != "" || response.HasMore || response.NextPageToken != "" {
+		return nil, nil
 	}
 	seen := make(map[string]bool, len(response.Data))
 	for _, row := range response.Data {
@@ -163,79 +179,47 @@ func (s *AccountTestService) fetchZenVeoVideoModelCatalog(ctx context.Context, a
 		}
 		seen[row.ID] = true
 	}
-	entries := zenVeoVideoEntries
-	if account.Platform == PlatformMiniMax {
-		entries = zenVeoH3Entries
-	}
-	models := make([]string, 0, len(entries))
-	mapping := make(map[string]string)
-	for _, entry := range entries {
-		if seen[entry.UpstreamModel] {
-			models = append(models, entry.UpstreamModel)
-			mapping[entry.Model] = entry.UpstreamModel
-		}
-	}
-	if len(mapping) == 0 {
-		// An empty replacement must not leave a DeepSeek account with its
-		// generic model defaults or hide every model after a Key scope change.
-		return skippedUpstreamModelSync("empty", nil), nil
-	}
-	slices.Sort(models)
-	return &UpstreamModelCatalog{Models: models, ModelMapping: mapping, DiscoverySource: "upstream"}, nil
+	return seen, nil
 }
 
 var zenVeoVideoRelay = openAIVideosRelay{
 	Name: "ZenVeo", Capability: OpenAIEndpointCapabilitySeedanceVideo,
 	Create: SeedanceVideoEndpointCreate, Status: SeedanceVideoEndpointStatus, Content: SeedanceVideoEndpointContent,
 	TaskPrefix: "seedance-video:", AccountRequirementErrMsg: "ZenVeo video requires a DeepSeek API key account with the ZenVeo base URL",
-	PrepareCreate: prepareZenVeoVideoCreate, UploadImages: (*OpenAIGatewayService).uploadZenVeoDataImages,
+	PrepareCreate: prepareZenVeoVideoCreate, UploadReferences: (*OpenAIGatewayService).uploadZenVeoReferences,
 	DirectContent: true, RequireStatusID: true,
+	StreamRedirect: func(ctx context.Context, c *gin.Context, location string) (bool, error) {
+		return streamZenVeoContent(ctx, c, location, zenVeoMediaClient)
+	},
 	Completed: func(body []byte) bool { return zenVeoVideoState(body) == "complete" },
 	State:     zenVeoVideoState, RewriteClient: rewriteZenVeoVideoBody,
 }
 
-func miniMaxH3RelayForAccount(account *Account) openAIVideosRelay {
-	if !isZenVeoVideoAccount(account) || account.Platform != PlatformMiniMax {
-		return miniMaxH3Relay
-	}
-	relay := zenVeoVideoRelay
-	relay.Capability = OpenAIEndpointCapabilityMiniMaxH3
-	relay.Create, relay.Status, relay.Content = MiniMaxH3EndpointCreate, MiniMaxH3EndpointStatus, MiniMaxH3EndpointContent
-	relay.TaskPrefix = miniMaxH3Relay.TaskPrefix
-	relay.AccountRequirementErrMsg = miniMaxH3Relay.AccountRequirementErrMsg
-	return relay
-}
-
 func prepareZenVeoVideoCreate(account *Account, body []byte, result *OpenAIForwardResult) ([]byte, error) {
 	parse := ParseSeedanceVideoRequest
-	if account.Platform == PlatformMiniMax {
-		parse = ParseMiniMaxH3Request
-	}
 	info, err := parse(body)
 	if err != nil {
 		return nil, err
 	}
 	model := strings.ToLower(info.Model)
-	if !account.supportsZenVeoVideoModel(model) {
+	entry, ok := currentZenVeo().models[model]
+	if !ok || !isZenVeoVideoAccount(account) || account.Platform != PlatformDeepseek || account.GetModelMapping()[model] != entry.UpstreamModel || entry.Resolution != info.Resolution || !entry.tier().allows(info.DurationSeconds) {
 		return nil, fmt.Errorf("ZenVeo model is not enabled on this account")
 	}
-	entry := zenVeoVideoModels[model]
-	if account.Platform == PlatformMiniMax {
-		entry, _ = zenVeoH3Entry(model)
-	}
+	return buildZenVideoBody(body, info, entry, result)
+}
+
+func buildZenVideoBody(body []byte, info GrokMediaRequestInfo, entry zenVeoVideoEntry, result *OpenAIForwardResult) ([]byte, error) {
+	model := strings.ToLower(info.Model)
 	fields, err := parseZenVeoVideoFields(body, entry)
 	if err != nil {
 		return nil, err
 	}
-	resolution := info.Resolution
+	resolution := entry.Resolution
 	if resolution == "2k" || resolution == "4k" {
 		resolution = strings.ToUpper(resolution)
 	}
 	out := map[string]any{"model": entry.UpstreamModel, "prompt": info.Prompt, "seconds": info.DurationSeconds, "resolution": resolution}
-	// ZenVeo documents that some fixed-resolution models reject resolution.
-	if account.Platform == PlatformMiniMax {
-		delete(out, "resolution")
-	}
 	if fields.ratio != "" {
 		out["ratio"] = fields.ratio
 	}
@@ -256,7 +240,8 @@ type zenVeoVideoFields struct {
 
 func parseZenVeoVideoFields(body []byte, entry zenVeoVideoEntry) (zenVeoVideoFields, error) {
 	fields := zenVeoVideoFields{ratio: miniMaxH3Ratio(body)}
-	if fields.ratio != "" && !slices.Contains(seedanceCatalogAspectRatios, fields.ratio) && fields.ratio != "9:21" {
+	if fields.ratio != "" && ((!slices.Contains(seedanceCatalogAspectRatios, fields.ratio) && fields.ratio != "9:21") ||
+		(len(entry.AspectRatios) > 0 && !slices.Contains(entry.AspectRatios, fields.ratio))) {
 		return fields, fmt.Errorf("invalid ZenVeo aspect ratio")
 	}
 	if ratio := strings.TrimSpace(gjson.GetBytes(body, "aspect_ratio").String()); ratio != "" && ratio != fields.ratio {
@@ -270,6 +255,7 @@ func parseZenVeoVideoFields(body []byte, entry zenVeoVideoEntry) (zenVeoVideoFie
 			return fields, fmt.Errorf("ZenVeo gateway does not support %s", field)
 		}
 	}
+	inlineBytes := 0
 	for _, media := range []struct {
 		name  string
 		limit int
@@ -296,8 +282,19 @@ func parseZenVeoVideoFields(body []byte, entry zenVeoVideoEntry) (zenVeoVideoFie
 					item = item.Get("url")
 				}
 				raw := strings.TrimSpace(item.String())
-				if item.Type != gjson.String || !(isPublicHTTPMediaURL(raw) || media.name == "images" && strings.HasPrefix(strings.ToLower(raw), "data:")) {
-					return fields, fmt.Errorf("ZenVeo %s requires direct HTTP(S) URLs or inline reference images", path)
+				if item.Type != gjson.String {
+					return fields, fmt.Errorf("invalid ZenVeo %s reference", media.name)
+				}
+				if strings.HasPrefix(raw, "data:") {
+					if !strings.HasPrefix(strings.ToLower(raw[:min(len(raw), 16)]), "data:"+strings.TrimSuffix(media.name, "s")+"/") {
+						return fields, fmt.Errorf("invalid ZenVeo %s reference type", media.name)
+					}
+					inlineBytes += len(raw)
+					if inlineBytes > (64<<20)+8192 {
+						return fields, fmt.Errorf("ZenVeo inline references exceed 48 MB")
+					}
+				} else if !isPublicHTTPMediaURL(raw) {
+					return fields, fmt.Errorf("ZenVeo %s requires direct HTTP(S) URLs or inline references", media.name)
 				}
 				*media.urls = append(*media.urls, raw)
 				if len(*media.urls) > media.limit {
@@ -324,6 +321,9 @@ func zenVeoVideoState(body []byte) string {
 }
 
 func rewriteZenVeoVideoBody(body []byte) []byte {
+	return rewriteZenBody(body, currentZenVeo().entries, zenVeoModelPrefix)
+}
+func rewriteZenBody(body []byte, entries []zenVeoVideoEntry, prefix string) []byte {
 	// Only the gateway content route should be exposed, never a temporary CDN URL.
 	for _, path := range []string{"url", "result_url", "video_url", "download_url", "metadata.url", "result.url"} {
 		if out, err := sjson.DeleteBytes(body, path); err == nil {
@@ -331,7 +331,15 @@ func rewriteZenVeoVideoBody(body []byte) []byte {
 		}
 	}
 	if model := gjson.GetBytes(body, "model").String(); model != "" {
-		if out, err := sjson.SetBytes(body, "model", zenVeoModelPrefix+strings.ToLower(model)); err == nil {
+		clientModel := prefix + strings.ToLower(model)
+		resolution := gjson.GetBytes(body, "resolution").String()
+		for _, e := range entries {
+			if e.UpstreamModel == model && (strings.EqualFold(e.Resolution, resolution) || (prefix == zenH3Prefix && resolution == "")) {
+				clientModel = e.Model
+				break
+			}
+		}
+		if out, err := sjson.SetBytes(body, "model", clientModel); err == nil {
 			body = out
 		}
 	}
@@ -346,36 +354,11 @@ func rewriteZenVeoVideoBody(body []byte) []byte {
 	return body
 }
 
-func (s *OpenAIGatewayService) uploadZenVeoDataImages(ctx context.Context, account *Account, base, token string, body []byte) ([]byte, error) {
-	decoder := &ImageResultUploader{maxDownloadBytes: 25 << 20} // gateway-side per-file cap
-	for i, image := range gjson.GetBytes(body, "images").Array() {
-		if !strings.HasPrefix(strings.ToLower(image.String()), "data:") {
-			continue
-		}
-		data, contentType, err := decoder.decodeImageDataURL(image.String())
-		if err != nil {
-			return nil, fmt.Errorf("invalid ZenVeo reference image: %w", err)
-		}
-		if !slices.Contains([]string{"image/png", "image/jpeg", "image/webp"}, contentType) || detectedImageContentType(data) != contentType {
-			return nil, fmt.Errorf("ZenVeo reference images must be PNG, JPEG or WebP")
-		}
-		raw, err := s.uploadZenVeoImage(ctx, account, base, token, contentType, data)
-		if err != nil {
-			return nil, err
-		}
-		body, err = sjson.SetBytes(body, fmt.Sprintf("images.%d", i), raw)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return body, nil
-}
-
-func (s *OpenAIGatewayService) uploadZenVeoImage(ctx context.Context, account *Account, base, token, contentType string, data []byte) (string, error) {
+func (s *OpenAIGatewayService) uploadZenVeoReference(ctx context.Context, account *Account, base, token, contentType, extension string, data []byte) (string, error) {
 	var form bytes.Buffer
 	writer := multipart.NewWriter(&form)
 	headers := textproto.MIMEHeader{}
-	headers.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="reference%s"`, imageExtension(contentType)))
+	headers.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="reference%s"`, extension))
 	headers.Set("Content-Type", contentType)
 	part, err := writer.CreatePart(headers)
 	if err != nil {
@@ -398,22 +381,22 @@ func (s *OpenAIGatewayService) uploadZenVeoImage(ctx context.Context, account *A
 	req.Header.Set("Accept", "application/json")
 	resp, err := s.httpUpstream.Do(req, relayAccountProxy(account), account.ID, account.Concurrency)
 	if err != nil {
-		return "", fmt.Errorf("ZenVeo reference image upload failed")
+		return "", fmt.Errorf("ZenVeo reference media upload failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("ZenVeo reference image upload failed (HTTP %d)", resp.StatusCode)
+		return "", fmt.Errorf("ZenVeo reference media upload failed (HTTP %d)", resp.StatusCode)
 	}
 	const maxBody = 1 << 20
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil || len(payload) > maxBody || !gjson.ValidBytes(payload) {
-		return "", fmt.Errorf("invalid ZenVeo reference image upload response")
+		return "", fmt.Errorf("invalid ZenVeo reference media upload response")
 	}
 	raw := gjson.GetBytes(payload, "url").String()
 	// The upload URL can be on the provider's CDN. It only goes back into the
 	// create JSON; neither this server nor the caller sends credentials there.
 	if !validMiniMaxH3OutputURL(raw) {
-		return "", fmt.Errorf("ZenVeo reference image upload returned an invalid URL")
+		return "", fmt.Errorf("ZenVeo reference media upload returned an invalid URL")
 	}
 	return raw, nil
 }

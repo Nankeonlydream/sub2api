@@ -291,7 +291,7 @@ describe('CreateAccountModal media entry', () => {
   })
   it.each([
     { preset: true, platform: 'deepseek', group: 'Seedance', id: 7, name: 'ZenVeo · Seedance', url: 'https://zenveo.vip/v1', model: 'zenveo-ttseadanco2.5-720', upstream: 'TTseadanco2.5-720' },
-    { preset: 'minimax', platform: 'minimax', group: 'MiniMax', id: 6, name: 'ZenVeo · MiniMax H3', url: 'https://www.v6k.top', model: 'zenveo-h3-2k', upstream: 'H3-2K' },
+    { preset: 'minimax', platform: 'minimax', group: 'MiniMax', id: 6, name: 'ZenVeo · MiniMax H3', url: 'https://www.v6k.top', model: 'minimax-h3-zen-h3-2k', upstream: 'H3-2K' },
   ] as const)('prefills a ZenVeo $group draft without creating an account until sync and submit', async ({ preset, platform, group, id, name, url, model, upstream }) => {
     const wrapper = mountModal([{ id, name: group, platform, status: 'active' }])
     await wrapper.setProps({ show: false })

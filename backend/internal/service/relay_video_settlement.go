@@ -57,6 +57,31 @@ type RelayVideoSettlementRepository interface {
 	FinishRelayVideoSettlement(context.Context, string, int64, string) error
 }
 
+// The production lane wrapper exposes monetary operations but hides the
+// underlying video store. Restore only managed ZenVeo and Muse jobs here: other providers must keep
+// their existing billing policy and their historical jobs must stay untouched.
+func (s *OpenAIGatewayService) relayVideoRepo() (RelayVideoSettlementRepository, bool) {
+	if lanes, ok := s.usageBillingRepo.(*upstreamUsageBillingLanes); ok {
+		provider, ok := lanes.repo.(interface {
+			ZenVeoSettlementStore() RelayVideoSettlementRepository
+		})
+		if !ok {
+			return nil, false
+		}
+		return provider.ZenVeoSettlementStore(), true
+	}
+	repo, ok := s.usageBillingRepo.(RelayVideoSettlementRepository)
+	return repo, ok
+}
+
+func (s *OpenAIGatewayService) UsesRelayVideoSettlement(model string) bool {
+	if !s.HasRelayVideoSettlementStore() {
+		return false
+	}
+	_, scoped := s.usageBillingRepo.(*upstreamUsageBillingLanes)
+	return !scoped || isZenVeoVideoModelID(model) || isZenH3(model) || strings.EqualFold(model, MuseVideoModel)
+}
+
 type relayVideoAcceptanceKey struct{}
 type RelayVideoAcceptance struct {
 	Prepare func(context.Context, *OpenAIForwardResult) error
@@ -72,7 +97,7 @@ func (s *OpenAIGatewayService) PersistRelayVideoSettlement(ctx context.Context, 
 	if err := prepareRelayVideoSpool(); err != nil {
 		return err
 	}
-	repo, ok := s.usageBillingRepo.(RelayVideoSettlementRepository)
+	repo, ok := s.relayVideoRepo()
 	if !ok {
 		return errors.New("durable relay video billing is unavailable")
 	}
@@ -92,7 +117,7 @@ func (s *OpenAIGatewayService) HasRelayVideoSettlementStore() bool {
 	if s == nil || s.regionalMetering != nil || (s.cfg != nil && s.cfg.RunMode == "simple") {
 		return false
 	}
-	_, ok := s.usageBillingRepo.(RelayVideoSettlementRepository)
+	_, ok := s.relayVideoRepo()
 	return ok
 }
 
@@ -108,7 +133,7 @@ func (s *OpenAIGatewayService) AcceptRelayVideoSettlement(ctx context.Context, i
 	task.Event.Command.RequestPayloadHash = HashUsageRequestPayload([]byte(taskID))
 	task.Event.Command.RequestFingerprint = ""
 	task.Event.Usage.RequestID = task.Event.Command.RequestID
-	repo, ok := s.usageBillingRepo.(RelayVideoSettlementRepository)
+	repo, ok := s.relayVideoRepo()
 	if !ok {
 		return errors.New("video settlement unavailable")
 	}
@@ -136,7 +161,7 @@ func (s *OpenAIGatewayService) AcceptRelayVideoSettlement(ctx context.Context, i
 // Both background discovery and client status/content use this same immutable
 // command and the existing durable billing journal. Redis is never the money lock.
 func (s *OpenAIGatewayService) SettleRelayVideo(ctx context.Context, taskID string, userID, keyID int64, delivered bool, auth APIKeyAuthCacheInvalidator) (bool, error) {
-	repo, ok := s.usageBillingRepo.(RelayVideoSettlementRepository)
+	repo, ok := s.relayVideoRepo()
 	if !ok {
 		return false, nil
 	}
@@ -197,7 +222,7 @@ func (s *OpenAIGatewayService) pollRelayVideoSettlement(ctx context.Context, tas
 	}
 	relay := seedanceVideoRelayForAccount(account)
 	if strings.HasPrefix(task.TaskID, "minimax-h3:") {
-		relay = miniMaxH3RelayForAccount(account)
+		relay = miniMaxRelayForAccount(account)
 	}
 	base, err := s.validateUpstreamBaseURL(account.GetCredential("base_url"))
 	if err != nil {
@@ -261,7 +286,7 @@ func (s *OpenAIGatewayService) pollRelayVideoSettlement(ctx context.Context, tas
 }
 
 func (s *OpenAIGatewayService) recoverRelayVideos(ctx context.Context, auth APIKeyAuthCacheInvalidator) error {
-	repo, ok := s.usageBillingRepo.(RelayVideoSettlementRepository)
+	repo, ok := s.relayVideoRepo()
 	if !ok {
 		return nil
 	}

@@ -16,6 +16,8 @@ import (
 // account capability must not be overwritten with "unsupported".
 func TestResponsesProbeModelUnavailableIsInconclusive(t *testing.T) {
 	for _, body := range []string{
+		`{"error":{"message":"Model \"gpt-5.6-luna\" is not supported by any configured account in this group"}}`,
+		`{"error":{"message":"Unknown provider for model gpt-5.6-luna"}}`,
 		`{"error":{"type":"model_not_found","message":"Model codex-auto-review is not supported by any configured account in this group"}}`,
 		`{"error":{"code":"model_not_available"}}`,
 		`{"error":{"message":"The model missing does not exist"}}`,
@@ -46,4 +48,20 @@ func TestSelectResponsesProbeModelPrefersGeneralTextModel(t *testing.T) {
 		"codex-auto-review": "codex-auto-review", "gpt-image-2": "gpt-image-2", "gpt-5.5": "gpt-5.5",
 	}}}
 	require.Equal(t, "gpt-5.5", selectResponsesProbeModel(account))
+}
+
+func TestResponsesProbeMultiModel404(t *testing.T) {
+	account := &Account{Extra: map[string]any{"openai_responses_supported": true}, Credentials: map[string]any{
+		"model_mapping": map[string]any{"legacy": "gpt-5.6-luna", "sol": "gpt-6.2-sol", "primary": "gpt-6.3-astra"},
+	}}
+	model := selectResponsesProbeModel(account)
+	require.Equal(t, "gpt-6.3-astra", model)
+	generic := []byte(`{"error":{"message":"Not Found"}}`)
+	require.True(t, ambiguousResponsesProbe404(account, model, 404, generic))
+	require.True(t, ambiguousResponsesProbe404(account, "gpt-5.6-luna", 404, generic))
+	require.False(t, ambiguousResponsesProbe404(account, model, 405, generic))
+	require.False(t, ambiguousResponsesProbe404(account, model, 404, []byte("404 page not found")))
+	require.False(t, ambiguousResponsesProbe404(account, model, 404, []byte("Cannot POST /v1/responses")))
+	account.Extra = nil
+	require.False(t, ambiguousResponsesProbe404(account, model, 404, generic))
 }

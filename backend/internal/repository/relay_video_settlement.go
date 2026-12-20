@@ -5,11 +5,48 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 var _ service.RelayVideoSettlementRepository = (*usageBillingRepository)(nil)
+
+func managedVideoTask(task *service.RelayVideoSettlement) bool {
+	model := strings.ToLower(task.Pending.Model)
+	if strings.HasPrefix(task.TaskID, "minimax-h3:") {
+		return strings.HasPrefix(model, "minimax-h3-zen-")
+	}
+	return strings.HasPrefix(task.TaskID, "seedance-video:") && (strings.HasPrefix(model, "zenveo-") || model == service.MuseVideoModel)
+}
+
+type zenVeoSettlementStore struct{ *usageBillingRepository }
+
+func (r *usageBillingRepository) ZenVeoSettlementStore() service.RelayVideoSettlementRepository {
+	return zenVeoSettlementStore{r}
+}
+
+func (r zenVeoSettlementStore) StoreRelayVideoSettlement(ctx context.Context, task *service.RelayVideoSettlement) error {
+	if task == nil || !managedVideoTask(task) {
+		return service.ErrUsageBillingRequestConflict
+	}
+	return r.usageBillingRepository.StoreRelayVideoSettlement(ctx, task)
+}
+
+func (r zenVeoSettlementStore) LoadRelayVideoSettlement(ctx context.Context, id string, key int64) (*service.RelayVideoSettlement, error) {
+	if !strings.HasPrefix(id, "seedance-video:") && !strings.HasPrefix(id, "minimax-h3:") {
+		return nil, nil
+	}
+	task, err := r.usageBillingRepository.LoadRelayVideoSettlement(ctx, id, key)
+	if task != nil && !managedVideoTask(task) {
+		return nil, nil
+	}
+	return task, err
+}
+
+func (r zenVeoSettlementStore) DueRelayVideoSettlements(ctx context.Context, limit int) ([]service.RelayVideoSettlement, error) {
+	return r.dueRelayVideoSettlements(ctx, limit, true)
+}
 
 func (r *usageBillingRepository) StoreRelayVideoSettlement(ctx context.Context, task *service.RelayVideoSettlement) error {
 	if err := task.Validate(); err != nil {
@@ -72,12 +109,18 @@ func (r *usageBillingRepository) LoadRelayVideoSettlement(ctx context.Context, t
 }
 
 func (r *usageBillingRepository) DueRelayVideoSettlements(ctx context.Context, limit int) ([]service.RelayVideoSettlement, error) {
+	return r.dueRelayVideoSettlements(ctx, limit, false)
+}
+func (r *usageBillingRepository) dueRelayVideoSettlements(ctx context.Context, limit int, zenOnly bool) ([]service.RelayVideoSettlement, error) {
 	rows, err := r.db.QueryContext(ctx, `WITH due AS (
         SELECT task_id,api_key_id FROM relay_video_settlements
         WHERE state='pending' AND NOT bill_on_content AND next_poll_at<=NOW()
+          AND (NOT $2 OR (task_id LIKE 'seedance-video:%' AND
+              (lower(payload->'pending'->>'model') LIKE 'zenveo-%' OR lower(payload->'pending'->>'model') = 'muse-video'))
+              OR (task_id LIKE 'minimax-h3:%' AND lower(payload->'pending'->>'model') LIKE 'minimax-h3-zen-%'))
         ORDER BY next_poll_at LIMIT $1 FOR UPDATE SKIP LOCKED
     ) UPDATE relay_video_settlements t SET next_poll_at=NOW()+INTERVAL '2 minutes',attempts=attempts+1
-      FROM due WHERE t.task_id=due.task_id AND t.api_key_id=due.api_key_id RETURNING t.payload`, limit)
+      FROM due WHERE t.task_id=due.task_id AND t.api_key_id=due.api_key_id RETURNING t.payload`, limit, zenOnly)
 	if err != nil {
 		return nil, err
 	}

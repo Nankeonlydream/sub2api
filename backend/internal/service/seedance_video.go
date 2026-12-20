@@ -99,7 +99,7 @@ func zhOnly(resolution string, perRequest bool, allowed ...int) seedanceVideoTie
 func lookupSeedanceVideoTier(model string) (seedanceVideoTier, bool) {
 	key := strings.ToLower(strings.TrimSpace(model))
 	if isZenVeoVideoModelID(key) {
-		entry, ok := zenVeoVideoModels[key]
+		entry, ok := currentZenVeo().models[key]
 		tier := entry.tier()
 		tier.Zhongheng = false
 		return tier, ok
@@ -179,7 +179,7 @@ func ParseSeedanceVideoRequest(body []byte) (GrokMediaRequestInfo, error) {
 	info.Resolution, info.DurationSeconds, info.Prompt = tier.Resolution, duration, prompt.String()
 	info.AspectRatio = gjson.GetBytes(body, "aspect_ratio").String()
 	if isZenVeoVideoModelID(info.Model) {
-		fields, err := parseZenVeoVideoFields(body, zenVeoVideoModels[strings.ToLower(info.Model)])
+		fields, err := parseZenVeoVideoFields(body, currentZenVeo().models[strings.ToLower(info.Model)])
 		info.InputImageURLs, info.AspectRatio = fields.images, fields.ratio
 		return info, err
 	}
@@ -212,7 +212,7 @@ func QuoteSeedanceVideo(prices map[string]map[string]float64, model string, seco
 	if !tier.PerRequest {
 		total *= float64(seconds)
 	}
-	if price < 0 || math.IsNaN(price) || math.IsInf(total, 0) {
+	if price < 0 || (price == 0 && isZenVeoVideoModelID(model)) || math.IsNaN(price) || math.IsInf(total, 0) {
 		return 0, fmt.Errorf("invalid Seedance group video price")
 	}
 	return total, nil

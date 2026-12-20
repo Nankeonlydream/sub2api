@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -455,6 +456,45 @@ func openAICompactSupportTier(account *Account) int {
 	return 0
 }
 
+type openAIToolRequestKey struct{}
+
+// WithOpenAIToolRequest records tool declarations once per HTTP request.
+// Never retain the prompt or tool schemas in the scheduling context.
+func WithOpenAIToolRequest(ctx context.Context, body []byte) context.Context {
+	hasTools := openAIRequestBodyHasTools(body) || gjsonArrayHasElements(parseRawJSONView(body).Get("functions"))
+	var skipped *atomic.Bool
+	if hasTools {
+		skipped = new(atomic.Bool)
+	}
+	return context.WithValue(ctx, openAIToolRequestKey{}, skipped)
+}
+
+// OpenAIToolRouteExcluded reports a known incompatibility, not a failed upstream attempt.
+func OpenAIToolRouteExcluded(ctx context.Context) bool {
+	skipped, _ := ctx.Value(openAIToolRequestKey{}).(*atomic.Bool)
+	return skipped != nil && skipped.Load()
+}
+
+// Evaluate the actual mapped model, just as the raw Chat forwarders do.
+// Plain turns and models that support Chat tools can still use Chat-only keys.
+func openAIToolRouteMismatch(ctx context.Context, account *Account, model string, capability OpenAIEndpointCapability) bool {
+	if capability != OpenAIEndpointCapabilityChatCompletions || ctx == nil || account == nil ||
+		account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
+		return false
+	}
+	skipped, _ := ctx.Value(openAIToolRequestKey{}).(*atomic.Bool)
+	if skipped == nil ||
+		account.HasManagedOpenAIConnections() || !shouldForwardOpenAIResponsesViaRawChatCompletions(account) ||
+		account.IsExcelBPSEnabledForModel(model) {
+		return false
+	}
+	if !openai.RequiresResponsesForToolCalls(resolveOpenAIAccountUpstreamModelForRequest(account, model, false)) {
+		return false
+	}
+	skipped.Store(true)
+	return true
+}
+
 // isOpenAICompatibleAccountEligibleForRequest 判断 OpenAI 兼容账号是否满足本次请求的调度条件。
 // 检查内容包括：平台匹配、账号可用性、quota 自动暂停、spark 路由限制、模型支持及端点能力。
 //
@@ -560,7 +600,7 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	if requestedModel != "" && !account.IsModelAllowedInGroup(groupID, requestedModel) {
 		return "model_not_allowed_in_group"
 	}
-	if !account.supportsOpenAIEndpointCapabilityForRequest(ctx, requiredCapability) {
+	if openAIToolRouteMismatch(ctx, account, requestedModel, requiredCapability) || !account.supportsOpenAIEndpointCapabilityForRequest(ctx, requiredCapability) {
 		if account.IsGrok() && requiredCapability == OpenAIEndpointCapabilityGrokMediaGeneration {
 			_, reason := account.GrokMediaGenerationEligibility()
 			slog.Debug("grok_media_account_ineligible", "account_id", account.ID, "reason", reason)

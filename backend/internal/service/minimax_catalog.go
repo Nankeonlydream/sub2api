@@ -31,9 +31,12 @@ const (
 // MiniMaxCatalogEntry is one relay H3 model ID as sold to Creator Studio users.
 // Entry order is the Creator Studio list order.
 type MiniMaxCatalogEntry struct {
-	Model string `json:"model"`
-	Name  string `json:"name"`
-	Note  string `json:"note"`
+	Model              string `json:"model"`
+	UpstreamModel      string `json:"upstream_model,omitempty"`
+	MaxReferenceVideos int    `json:"max_reference_videos,omitempty"`
+	MaxReferenceAudios int    `json:"max_reference_audios,omitempty"`
+	Name               string `json:"name"`
+	Note               string `json:"note"`
 	// Resolution is 768p, 1080p or 1440p (sent upstream as 2k).
 	Resolution     string `json:"resolution"`
 	MinSeconds     int    `json:"min_seconds"`
@@ -56,9 +59,8 @@ var miniMaxCatalogResolutions = []string{"768p", "1080p", "1440p"}
 // Customized is false while the built-in catalog applies; clients then use
 // their own copy of it, which carries the display names and notes.
 type MiniMaxCatalogState struct {
-	Customized    bool                  `json:"customized"`
-	Entries       []MiniMaxCatalogEntry `json:"entries"`
-	ZenVeoEntries []MiniMaxCatalogEntry `json:"zenveo_entries,omitempty"`
+	Customized bool                  `json:"customized"`
+	Entries    []MiniMaxCatalogEntry `json:"entries"`
 }
 
 type miniMaxCatalogSnapshot struct {
@@ -112,11 +114,12 @@ func (s *SettingService) syncMiniMaxCatalog(ctx context.Context) error {
 }
 
 func emptyMiniMaxCatalogState() MiniMaxCatalogState {
-	return MiniMaxCatalogState{Entries: []MiniMaxCatalogEntry{}, ZenVeoEntries: zenVeoH3Catalog()}
+	return MiniMaxCatalogState{Entries: []MiniMaxCatalogEntry{}}
 }
 
 func (e MiniMaxCatalogEntry) tier() miniMaxH3Tier {
 	return miniMaxH3Tier{
+		ZenEntry:   e.zenEntry(),
 		Resolution: e.Resolution, MinSeconds: e.MinSeconds, MaxSeconds: e.MaxSeconds,
 		AllowedSeconds: slices.Clone(e.AllowedSeconds), PerRequest: e.PerRequest, RequiresReference: e.RequiresReference,
 	}
@@ -142,7 +145,7 @@ func CurrentMiniMaxCatalog() MiniMaxCatalogState {
 	if snapshot == nil {
 		return emptyMiniMaxCatalogState()
 	}
-	return MiniMaxCatalogState{Customized: true, ZenVeoEntries: zenVeoH3Catalog(), Entries: slices.Clone(snapshot.entries)}
+	return MiniMaxCatalogState{Customized: true, Entries: slices.Clone(snapshot.entries)}
 }
 
 func miniMaxCatalogError(index int, format string, args ...any) error {
@@ -165,10 +168,18 @@ func NormalizeMiniMaxCatalog(in []MiniMaxCatalogEntry) ([]MiniMaxCatalogEntry, e
 		if !validAPIKeyModelID(entry.Model) {
 			return nil, miniMaxCatalogError(i, "model ID must contain 1 to 200 bytes without whitespace or control characters")
 		}
-		if isZenVeoVideoModelID(entry.Model) {
-			return nil, miniMaxCatalogError(i, "the zenveo- prefix is reserved for the synced ZenVeo catalog")
+		entry.UpstreamModel = strings.TrimSpace(entry.UpstreamModel)
+		if isZenH3(entry.Model) {
+			if !validAPIKeyModelID(entry.UpstreamModel) || strings.ContainsAny(entry.Model+entry.UpstreamModel, "*?") || entry.Model == zenH3Prefix {
+				return nil, miniMaxCatalogError(i, "ZenVeo H3 requires fixed site and upstream IDs")
+			}
+			if entry.MaxReferenceVideos < 0 || entry.MaxReferenceVideos > 10 || entry.MaxReferenceAudios < 0 || entry.MaxReferenceAudios > 10 {
+				return nil, miniMaxCatalogError(i, "reference video and audio limits must be between 0 and 10")
+			}
+		} else if entry.UpstreamModel != "" || entry.MaxReferenceVideos != 0 || entry.MaxReferenceAudios != 0 {
+			return nil, miniMaxCatalogError(i, "ZenVeo H3 site ID must start with %s", zenH3Prefix)
 		}
-		if IsSeedanceVideoModel(entry.Model) {
+		if isZenVeoVideoModelID(entry.Model) || IsSeedanceVideoModel(entry.Model) {
 			return nil, miniMaxCatalogError(i, "model ID %q belongs to the Seedance relay", entry.Model)
 		}
 		if _, dup := seen[entry.Model]; dup {
@@ -249,7 +260,7 @@ func (s *SettingService) GetMiniMaxCatalog(ctx context.Context) (MiniMaxCatalogS
 	if err != nil {
 		return emptyMiniMaxCatalogState(), err
 	}
-	return MiniMaxCatalogState{Customized: true, ZenVeoEntries: zenVeoH3Catalog(), Entries: entries}, nil
+	return MiniMaxCatalogState{Customized: true, Entries: entries}, nil
 }
 
 // SetMiniMaxCatalog saves the catalog and applies it to this process at once.
@@ -267,7 +278,7 @@ func (s *SettingService) SetMiniMaxCatalog(ctx context.Context, entries []MiniMa
 	if err := s.settingRepo.Set(ctx, miniMaxCatalogSettingKey, string(raw)); err != nil {
 		return emptyMiniMaxCatalogState(), err
 	}
-	state := MiniMaxCatalogState{Customized: true, ZenVeoEntries: zenVeoH3Catalog(), Entries: entries}
+	state := MiniMaxCatalogState{Customized: true, Entries: entries}
 	applyMiniMaxCatalogState(state)
 	return state, nil
 }

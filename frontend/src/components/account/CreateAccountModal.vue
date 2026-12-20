@@ -4623,6 +4623,7 @@ import QwenCacheSettings from './QwenCacheSettings.vue'
 import { applyQwenCacheSettings } from './qwenCacheSettings'
 import OpenAIRequestTimezoneField from '@/components/account/OpenAIRequestTimezoneField.vue'
 import ExtraImageModelsField from '@/components/account/ExtraImageModelsField.vue'
+import { isZenH3 } from '@/utils/miniMaxH3'
 import { parseExtraImageModels } from '@/utils/extraImageModels'
 import { DEFAULT_ACCOUNT_COST_MULTIPLIER, isValidAccountCostMultiplier } from '@/utils/accountCost'
 
@@ -7132,7 +7133,9 @@ const handleSubmit = async () => {
     return
   }
 
-  if (zenVeoDraft.value && (!upstreamModelsPreviewed.value || modelRestrictionMode.value !== 'mapping' || !modelMappings.value.some(row => row.from.startsWith('zenveo-') && row.to.trim()))) {
+  if (zenVeoDraft.value && (!upstreamModelsPreviewed.value || modelRestrictionMode.value !== 'mapping' || !modelMappings.value.some(row =>
+    (form.platform === 'minimax' ? isZenH3(row.from) : row.from.startsWith('zenveo-')) && row.to.trim()
+  ))) {
     appStore.showError(t('admin.accounts.zenVeoHint'))
     return
   }

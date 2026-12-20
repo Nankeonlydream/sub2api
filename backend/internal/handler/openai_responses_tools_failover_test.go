@@ -56,7 +56,7 @@ func TestResponsesSolToolsSwitchAccount(t *testing.T) {
 			require.Contains(t, rec.Body.String(), "function_call")
 			require.NotContains(t, rec.Body.String(), "response.failed")
 			require.NotContains(t, rec.Body.String(), "only supports Chat Completions")
-			require.Equal(t, 2, repo.selectorCalls())
+			require.Equal(t, 1, repo.selectorCalls(), "filter incompatible accounts before the first attempt")
 			require.Empty(t, repo.errorIDs())
 			require.Empty(t, repo.rateLimitedAccountIDs())
 			after, err := json.Marshal(accounts)
@@ -69,16 +69,15 @@ func TestResponsesSolToolsSwitchAccount(t *testing.T) {
 func TestResponsesSolToolsFailoverExhausted(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
-		name           string
-		stream         bool
-		started        bool
-		maxSwitches    int
-		wantSelections int
+		name        string
+		stream      bool
+		started     bool
+		maxSwitches int
 	}{
-		{"json", false, false, 10, 3},
-		{"stream_not_started", true, false, 10, 3},
-		{"stream_keepalive", true, true, 10, 3},
-		{"bounded", false, false, 0, 1},
+		{"json", false, false, 10},
+		{"stream_not_started", true, false, 10},
+		{"stream_keepalive", true, true, 10},
+		{"bounded", false, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := newAstraProCapturedUpstream()
@@ -102,14 +101,16 @@ func TestResponsesSolToolsFailoverExhausted(t *testing.T) {
 				require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed\n"))
 				require.True(t, strings.HasPrefix(rec.Body.String(), ": keepalive\n\nevent: response.failed\n"))
 			} else {
-				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 				require.True(t, json.Valid(rec.Body.Bytes()), "must not append SSE to a JSON error")
-				require.Equal(t, "invalid_request_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+				require.Equal(t, "api_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 			}
-			require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
+			require.Contains(t, rec.Body.String(), "responses_tools_unavailable")
+			require.Contains(t, rec.Body.String(), "No available account supports Responses tool calls")
+			require.NotContains(t, rec.Body.String(), "gpt-6.1-sol", "do not leak internal aliases")
 			_, hasUpstreamError := c.Get(service.OpsUpstreamStatusCodeKey)
 			require.False(t, hasUpstreamError, "local incompatibility must not be recorded as an upstream HTTP failure")
-			require.Equal(t, tc.wantSelections, repo.selectorCalls())
+			require.Equal(t, 1, repo.selectorCalls())
 			require.Empty(t, repo.errorIDs())
 			require.Empty(t, repo.rateLimitedAccountIDs())
 			after, err := json.Marshal(accounts)

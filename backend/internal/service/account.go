@@ -1291,7 +1291,7 @@ func (a *Account) isModelMappingSupported(requestedModel string) bool {
 		}
 	}
 
-	if isZenVeoVideoModelID(requestedModel) || isZenVeoVideoAccount(a) {
+	if isZenH3(requestedModel) || isZenVeoVideoModelID(requestedModel) || isZenVeoVideoAccount(a) {
 		return a.supportsZenVeoVideoModel(requestedModel)
 	}
 

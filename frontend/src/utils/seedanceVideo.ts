@@ -1,3 +1,4 @@
+import { formatScaled } from './pricing'
 import { shallowRef } from 'vue'
 
 export interface SeedanceVideoTier {
@@ -12,6 +13,8 @@ export interface SeedanceVideoTier {
   // False for text-only lines, which refuse reference images.
   supportsUploadedReferences: boolean
   maxReferenceImages: number
+  maxReferenceVideos?: number
+  maxReferenceAudios?: number
   label: string
   // User-facing name and one-line explanation of the upstream line, since the
   // same model is sold on several lines.
@@ -93,6 +96,8 @@ export interface SeedanceCatalogEntry {
   allowed_seconds?: number[]
   per_request: boolean
   max_reference_images: number
+  max_reference_videos?: number
+  max_reference_audios?: number
   // Empty or missing means the default 16:9, 9:16 and 1:1.
   aspect_ratios?: string[]
 }
@@ -105,6 +110,9 @@ export interface SeedanceCatalogState {
 
 export function seedanceEntryToTier(entry: SeedanceCatalogEntry): SeedanceVideoTier {
   const refs = Math.max(0, Number(entry.max_reference_images) || 0)
+  const zen = entry.model.toLowerCase().startsWith('zenveo-')
+  const videos = zen ? Math.max(0, Number(entry.max_reference_videos) || 0) : 0
+  const audios = zen ? Math.max(0, Number(entry.max_reference_audios) || 0) : 0
   return {
     resolution: entry.resolution,
     minSeconds: entry.min_seconds,
@@ -112,7 +120,8 @@ export function seedanceEntryToTier(entry: SeedanceCatalogEntry): SeedanceVideoT
     ...(entry.allowed_seconds?.length ? { allowedSeconds: [...entry.allowed_seconds] } : {}),
     perRequest: entry.per_request,
     aspectRatios: entry.aspect_ratios?.length ? [...entry.aspect_ratios] : ZHONGHENG_RATIOS,
-    supportsUploadedReferences: refs > 0,
+    supportsUploadedReferences: refs > 0 || videos > 0 || audios > 0,
+    ...(zen ? { maxReferenceVideos: videos, maxReferenceAudios: audios } : {}),
     maxReferenceImages: refs,
     label: entry.model.toLowerCase().startsWith('zenveo-') ? 'ZenVeo' : '纵横',
     name: entry.name || entry.model,
@@ -224,4 +233,15 @@ export function snapSeedanceSeconds(tier: Pick<SeedanceVideoTier, 'minSeconds' |
   if (direction > 0) return allowed.find(n => n >= clamped) ?? allowed[allowed.length - 1]
   if (direction < 0) return [...allowed].reverse().find(n => n <= clamped) ?? allowed[0]
   return allowed.reduce((best, n) => Math.abs(n - clamped) < Math.abs(best - clamped) ? n : best)
+}
+
+// Only the original bundled names include provider and resolution suffixes.
+// Preserve custom display names exactly as entered by the administrator.
+export function zenVeoOptionLabel(tier: SeedanceVideoTier, amount?: number) {
+  const name = / · ZenVeo$/i.test(tier.name)
+    ? tier.name.replace(/ · ZenVeo$/i, '').replace(/[- ](480p?|720p?|768p?|1080p?|2k|4k)$/i, '').replace(/^dola/i, 'Dola')
+    : tier.name
+  const price = amount != null && Number.isFinite(amount)
+    ? `${formatScaled(amount, 1, 2).slice(1)}元/${tier.perRequest ? '条' : 's'}` : '价格待确认'
+  return `${name} · ${tier.resolution.replace('k', 'K')} · ${tier.perRequest ? '按条' : '按秒'} · ${price}`
 }

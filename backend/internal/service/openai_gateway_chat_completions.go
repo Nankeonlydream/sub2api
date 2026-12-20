@@ -1034,6 +1034,50 @@ func openAIChatChunkHasOutput(chunk apicompat.ChatCompletionsChunk) bool {
 	return false
 }
 
+// gatewaySpacePreamble permits only plain assistant message framing. An
+// unrecognized event, a tool, refusal, reasoning or usage disarms recovery.
+func gatewaySpacePreamble(e *apicompat.ResponsesStreamEvent) bool {
+	if e.Usage != nil || (e.Response != nil && e.Response.Usage != nil) {
+		return false
+	}
+	harmlessPart := func(p apicompat.ResponsesContentPart) bool {
+		return p.Type == "output_text" && (p.Text == "" || p.Text == " ") && p.Refusal == "" && len(p.Annotations) == 0
+	}
+	switch e.Type {
+	case "response.created", "response.in_progress":
+		return e.Response != nil && len(e.Response.Output) == 0
+	case "response.content_part.added", "response.content_part.done":
+		return e.Part != nil && harmlessPart(*e.Part)
+	case "response.output_item.added", "response.output_item.done":
+		return e.Item != nil && e.Item.Type == "message" && (len(e.Item.Content) == 0 || (len(e.Item.Content) == 1 && harmlessPart(e.Item.Content[0])))
+	case "response.output_text.delta":
+		return e.Delta == " " || e.Delta == ""
+	case "response.output_text.done":
+		return e.Text == " " || e.Text == ""
+	case "response.failed":
+		return true
+	default:
+		return false
+	}
+}
+
+// gatewaySpaceFailure identifies the synthetic one-space failure envelope.
+// Never broaden the normal retry policy or replay an attempt with reported usage.
+func gatewaySpaceFailure(payload []byte, id string, usage OpenAIUsage) bool {
+	if usage != (OpenAIUsage{}) || !strings.HasPrefix(id, "resp_gateway_space_") {
+		return false
+	}
+	root := gjson.ParseBytes(payload)
+	r := root.Get("response")
+	return root.Get("type").String() == "response.failed" && !root.Get("usage").Exists() &&
+		r.Get("id").String() == id && r.Get("status").String() == "failed" && !r.Get("usage").Exists() &&
+		r.Get("error.code").String() == "upstream_error" && r.Get("error.type").String() == "upstream_error" &&
+		r.Get("error.message").String() == "Upstream request failed" &&
+		r.Get("output.#").Int() == 1 && r.Get("output.0.type").String() == "message" &&
+		r.Get("output.0.role").String() == "assistant" && r.Get("output.0.content.#").Int() == 1 &&
+		r.Get("output.0.content.0.type").String() == "output_text" && r.Get("output.0.content.0.text").String() == " "
+}
+
 // handleChatStreamingResponse reads Responses SSE events from upstream,
 // converts each to Chat Completions SSE chunks, and writes them to the client.
 func (s *OpenAIGatewayService) handleChatStreamingResponse(
@@ -1061,6 +1105,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	clientDisconnected := false
 	clientOutputStarted := false
 	pendingSSE := make([]string, 0, 4)
+	var heldSpaceID string
+	spaceEligible := upstreamModel == "gpt-6.3-astra"
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var streamFailoverErr *UpstreamFailoverError
 	var streamNonFailoverErr error
@@ -1121,12 +1167,14 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
 		var event apicompat.ResponsesStreamEvent
 		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			spaceEligible = false
 			logger.L().Warn("openai chat_completions stream: failed to parse event",
 				zap.Error(err),
 				zap.String("request_id", requestID),
 			)
 			return false
 		}
+		spaceEligible = spaceEligible && !clientOutputStarted && gatewaySpacePreamble(&event)
 		observer.ObserveOpenAI([]byte(payload), event.Type)
 		if c.Request != nil {
 			regionalMeterObserveUsage(c.Request.Context(), []byte(payload), event.Type)
@@ -1186,6 +1234,11 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if strings.TrimSpace(event.Type) == "error" {
 				shouldFailover = openAIStreamErrorEventShouldFailover(payloadBytes, message)
 			}
+			if heldSpaceID != "" {
+				shouldFailover = shouldFailover && spaceEligible && !clientDisconnected &&
+					!c.Writer.Written() && c.Request.Context().Err() == nil &&
+					gatewaySpaceFailure(payloadBytes, heldSpaceID, usage)
+			}
 			if !clientOutputStarted && shouldFailover {
 				streamFailoverErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payloadBytes, message, upstreamModel, resp.Header)
 				return true
@@ -1241,7 +1294,14 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			firstTokenMs = &ms
 		}
 		chunks := apicompat.ResponsesEventToChatChunks(&event, state)
-		if firstTokenMs == nil {
+		// Buffer at most one synthetic space. Flush it byte-for-byte with real
+		// output or success. A second space follows the ordinary output path.
+		holdSpace := spaceEligible && heldSpaceID == "" && event.Type == "response.output_text.delta" &&
+			event.Delta == " " && strings.HasPrefix(state.ID, "resp_gateway_space_") && len(chunks) == 1
+		if holdSpace {
+			heldSpaceID = state.ID
+		}
+		if firstTokenMs == nil && !holdSpace {
 			for _, chunk := range chunks {
 				if openAIChatChunkHasOutput(chunk) {
 					ms := int(time.Since(startTime).Milliseconds())
@@ -1264,7 +1324,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				// A role-only chunk is protocol metadata, regardless of request size.
 				// Keep it private until useful output or a successful terminal so a
 				// subsequent capacity rejection can still enter bounded failover.
-				if !clientOutputStarted && ((!isTerminalEvent && !openAIChatChunkHasOutput(chunk)) || !refusalDetector.ShouldReleaseClientOutput()) {
+				if !clientOutputStarted && (holdSpace || (!isTerminalEvent && !openAIChatChunkHasOutput(chunk)) || !refusalDetector.ShouldReleaseClientOutput()) {
 					pendingSSE = append(pendingSSE, sse)
 					continue
 				}
