@@ -645,7 +645,6 @@ func TestFrontendServer_Middleware(t *testing.T) {
 			"/embeddings",
 			"/contents/generations/tasks",
 			"/contents/generations/tasks/task-123",
-			"/v3/other",
 			"/v3/contents/generations/tasks",
 			"/v3/contents/generations/tasks/task-123",
 			"/tts",
@@ -749,6 +748,7 @@ func TestFrontendServer_Middleware(t *testing.T) {
 			"/dashboard",
 			"/users/123",
 			"/settings/profile",
+			"/v3/other",
 		}
 
 		for _, path := range spaPaths {
@@ -832,7 +832,6 @@ func TestEmbeddedFrontendBypassesBareAPIAliases(t *testing.T) {
 		"/x_search",
 		"/contents/generations/tasks",
 		"/contents/generations/tasks/task-123",
-		"/v3/other",
 		"/v3/contents/generations/tasks",
 		"/v3/contents/generations/tasks/task-123",
 	} {
@@ -844,6 +843,7 @@ func TestEmbeddedFrontendBypassesBareAPIAliases(t *testing.T) {
 		"/custom/page-1",
 		"/monitor",
 		"/setup",
+		"/v3/other",
 	} {
 		require.False(t, shouldBypassEmbeddedFrontend(path), "path=%s", path)
 	}
