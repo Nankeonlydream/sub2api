@@ -128,7 +128,7 @@ func newHybridService(repo *hybridRepoStub) *ChannelMonitorService {
 	return svc
 }
 
-func TestRunScheduledCheckUsesPassiveTrafficWithoutProbing(t *testing.T) {
+func TestRunScheduledCheckAlwaysProbesEvenWithTraffic(t *testing.T) {
 	h := &sseCaptureHandler{}
 	endpoint := setupFakeSSEUpstream(t, h)
 	repo := &hybridRepoStub{
@@ -145,12 +145,13 @@ func TestRunScheduledCheckUsesPassiveTrafficWithoutProbing(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	require.Equal(t, MonitorStatusOperational, results[0].Status)
-	require.Nil(t, h.lastBody, "busy healthy traffic must not send a probe")
+	require.NotNil(t, h.lastBody, "V1 scheduled checks must always send an active probe")
+	require.Zero(t, repo.statsCalls, "V1 scheduled checks must not consult passive traffic")
 	require.Len(t, repo.history, 1)
 	require.Equal(t, []int64{7}, repo.markedIDs)
 }
 
-func TestRunScheduledCheckProbesThenBacksOffWhenIdle(t *testing.T) {
+func TestRunScheduledCheckKeepsProbingWhenIdle(t *testing.T) {
 	h := &sseCaptureHandler{}
 	endpoint := setupFakeSSEUpstream(t, h)
 	repo := &hybridRepoStub{
@@ -171,22 +172,14 @@ func TestRunScheduledCheckProbesThenBacksOffWhenIdle(t *testing.T) {
 
 	probedAt := svc.probeStates.get(8).lastPrimaryAt
 
-	// 刚探测正常且仍无流量：本轮跳过，不探测也不写记录（卡片只显示真实采样）。
+	// V1 不因无流量退避，每轮都继续主动探测。
 	h.lastBody = nil
 	results, err = svc.RunScheduledCheck(context.Background(), 8)
 	require.NoError(t, err)
-	require.Empty(t, results)
-	require.Nil(t, h.lastBody, "idle backoff round must not probe")
-	require.Len(t, repo.history, 1)
-	require.Equal(t, probedAt, svc.probeStates.get(8).lastPrimaryAt)
-
-	// 退避期到期：重新真实探测。
-	svc.probeStates.update(8, func(st *monitorProbeState) {
-		st.lastPrimaryAt = time.Now().Add(-monitorIdleProbeInterval - time.Second)
-	})
-	_, err = svc.RunScheduledCheck(context.Background(), 8)
-	require.NoError(t, err)
-	require.NotNil(t, h.lastBody, "expired backoff must probe again")
+	require.Len(t, results, 1)
+	require.NotNil(t, h.lastBody, "idle rounds must still probe in V1")
+	require.NotEqual(t, probedAt, svc.probeStates.get(8).lastPrimaryAt)
+	require.Zero(t, repo.statsCalls, "V1 scheduled checks must not consult passive traffic")
 	require.Len(t, repo.history, 2)
 }
 

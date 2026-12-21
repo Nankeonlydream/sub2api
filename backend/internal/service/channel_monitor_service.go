@@ -28,8 +28,8 @@ type ChannelMonitorRepository interface {
 	FindByDuplicateOperationID(ctx context.Context, operationID string) (*ChannelMonitor, error)
 	// Move 在全局顺序 (sort_order, id) 中上移/下移一位；已在边界时 no-op。
 	Move(ctx context.Context, id int64, up bool) error
-	// PlaceAfter 把监控 id 挪到 anchorID 正后方；anchorID 不存在时 no-op。
-	PlaceAfter(ctx context.Context, id, anchorID int64) error
+	// PlaceBefore 把监控 id 挪到 anchorID 正前方；anchorID 不存在时 no-op。
+	PlaceBefore(ctx context.Context, id, anchorID int64) error
 
 	// 调度器辅助
 	ListEnabled(ctx context.Context) ([]*ChannelMonitor, error)
@@ -265,9 +265,9 @@ func (s *ChannelMonitorService) Duplicate(
 	if err := s.repo.Create(ctx, duplicate); err != nil {
 		return nil, fmt.Errorf("duplicate channel monitor: %w", err)
 	}
-	// 副本紧跟在源监控下方，而不是排到列表末尾。排序失败不影响复制结果，仅记录日志。
-	if err := s.repo.PlaceAfter(ctx, duplicate.ID, source.ID); err != nil {
-		slog.Warn("channel_monitor: place duplicate after source failed",
+	// 副本紧跟在源监控上方，而不是排到列表末尾。排序失败不影响复制结果，仅记录日志。
+	if err := s.repo.PlaceBefore(ctx, duplicate.ID, source.ID); err != nil {
+		slog.Warn("channel_monitor: place duplicate before source failed",
 			"monitor_id", duplicate.ID, "source_id", source.ID, "error", err)
 	}
 

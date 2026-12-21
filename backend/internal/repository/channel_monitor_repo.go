@@ -239,19 +239,19 @@ func (r *channelMonitorRepository) Move(ctx context.Context, id int64, up bool) 
 	})
 }
 
-// PlaceAfter 把监控 id 挪到 anchorID 的正后方（复制监控时让副本紧跟源监控）。
+// PlaceBefore 把监控 id 挪到 anchorID 的正前方（复制监控时让副本紧跟源监控）。
 // anchorID 不存在时视为 no-op；id 不存在返回 ErrChannelMonitorNotFound。
-func (r *channelMonitorRepository) PlaceAfter(ctx context.Context, id, anchorID int64) error {
+func (r *channelMonitorRepository) PlaceBefore(ctx context.Context, id, anchorID int64) error {
 	if id == anchorID {
 		return nil
 	}
 	return r.reorder(ctx, func(ids []int64) ([]int64, error) {
-		return placeMonitorIDAfter(ids, id, anchorID)
+		return placeMonitorIDBefore(ids, id, anchorID)
 	})
 }
 
-// placeMonitorIDAfter 返回把 id 挪到 anchorID 正后方后的新顺序（纯函数，便于单测）。
-func placeMonitorIDAfter(ids []int64, id, anchorID int64) ([]int64, error) {
+// placeMonitorIDBefore 返回把 id 挪到 anchorID 正前方后的新顺序（纯函数，便于单测）。
+func placeMonitorIDBefore(ids []int64, id, anchorID int64) ([]int64, error) {
 	pos := indexOfMonitorID(ids, id)
 	if pos < 0 {
 		return nil, service.ErrChannelMonitorNotFound
@@ -264,9 +264,9 @@ func placeMonitorIDAfter(ids []int64, id, anchorID int64) ([]int64, error) {
 	rest = append(rest, ids[pos+1:]...)
 	anchor := indexOfMonitorID(rest, anchorID)
 	out := make([]int64, 0, len(ids))
-	out = append(out, rest[:anchor+1]...)
+	out = append(out, rest[:anchor]...)
 	out = append(out, id)
-	out = append(out, rest[anchor+1:]...)
+	out = append(out, rest[anchor:]...)
 	return out, nil
 }
 

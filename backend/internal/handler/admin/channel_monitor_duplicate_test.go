@@ -22,7 +22,7 @@ type duplicateChannelMonitorHandlerRepoStub struct {
 	createCalls int
 }
 
-func (r *duplicateChannelMonitorHandlerRepoStub) PlaceAfter(context.Context, int64, int64) error {
+func (r *duplicateChannelMonitorHandlerRepoStub) PlaceBefore(context.Context, int64, int64) error {
 	return nil
 }
 

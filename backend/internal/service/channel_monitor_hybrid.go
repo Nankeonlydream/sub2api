@@ -8,15 +8,9 @@ import (
 	"time"
 )
 
-// 混合监控（被动优先，主动兜底）：定时调度每轮先看「探测 key 所在分组 + 主模型」的真实流量，
-//   - 流量足够且错误率 < 严重阈值：直接按流量写一条历史，不发探测请求；
-//   - 流量错误率达到严重阈值：发一次探测确认，以探测结果为准（避免用户自身错误误判渠道）；
-//   - 流量不足：上次主模型正常且距今不足 monitorIdleProbeInterval 时跳过（不探测、不写记录），否则探测。
-//
-// 时间线只记录真实采样（流量判定或探测），卡片显示「近 18 次有采样」，与 V2 同名模式一致。
-//
-// 附加模型没有被动数据：主模型探测时一并探测，否则最多每 monitorExtraProbeInterval 探一次。
-// 手动「立即检测」（RunCheck）不走这里，始终真实探测。
+// V1 调度固定使用主动探测。历史上这里曾采用“被动优先、主动兜底”的混合策略，
+// 但 V1 页面展示的是主动探测延迟和端点 PING，被动记录没有 ping_latency_ms，
+// 会导致卡片显示空值。因此 V1 的定时检测必须和手动 RunCheck 一样真实请求上游。
 const (
 	// monitorPassiveMinRequests 被动判定所需的最少成功请求数。
 	monitorPassiveMinRequests = 3
@@ -113,8 +107,8 @@ func passiveCheckResult(model string, stats *MonitorGroupStats, errRate, warning
 	return res
 }
 
-// RunScheduledCheck 定时调度入口：按混合策略决定用真实流量还是发探测。
-// quota 模式不消耗模型 token，保持原有逻辑。
+// RunScheduledCheck 定时调度入口。V1 每轮都执行主动探测，确保
+// latency_ms 和 ping_latency_ms 同时产生。quota 模式仍不消耗模型 token。
 func (s *ChannelMonitorService) RunScheduledCheck(ctx context.Context, id int64) ([]*CheckResult, error) {
 	rt := s.probeRuntime(ctx)
 	if !rt.Enabled {
@@ -135,26 +129,7 @@ func (s *ChannelMonitorService) RunScheduledCheck(ctx context.Context, id int64)
 		return nil, ErrChannelMonitorAPIKeyDecryptFailed
 	}
 
-	now := time.Now()
-	plan := planScheduledCheck(m, s.passiveStats(ctx, m, now), s.probeStates.get(m.ID), now)
-
-	var results []*CheckResult
-	if plan.passive != nil {
-		results = append(results, plan.passive)
-	}
-	models := make([]string, 0, 1+len(m.ExtraModels))
-	if plan.probePrimary {
-		models = append(models, m.PrimaryModel)
-	}
-	if plan.probeExtras {
-		models = append(models, m.ExtraModels...)
-	}
-	if len(models) > 0 {
-		results = append(results, s.runChecksForModels(ctx, m, models)...)
-	}
-	if len(results) == 0 {
-		return nil, nil
-	}
+	results := s.runChecksConcurrent(ctx, m)
 	if checkMode == MonitorCheckModeQuotaProbe && results[0].Model == m.PrimaryModel {
 		attachQuotaSnapshot(results, s.fetchQuotaSnapshot(ctx, m))
 	}
