@@ -24,6 +24,13 @@ beforeEach(() => { vi.useFakeTimers(); localStorage.clear(); list.mockReset().mo
 afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); localStorage.clear() })
 
 describe('channel monitor refresh interval', () => {
+  it('renders V1 cards with active probe metrics', async () => {
+    wrapper = mountView(); await flushPromises()
+    const grid = wrapper.findComponent({ name: 'MonitorCardGrid' })
+    expect(grid.exists()).toBe(true)
+    expect(grid.props('metricMode')).toBe('probe')
+  })
+
   it('keeps automatic refresh disabled after reopening the page', async () => {
     wrapper = mountView(); await flushPromises()
     await wrapper.get('.disable').trigger('click')

@@ -16,6 +16,7 @@
       :countdown-seconds="countdown"
       :loading="loading"
       :detail-cache="detailCache"
+      metric-mode="probe"
       @card-click="openDetail"
     />
 
