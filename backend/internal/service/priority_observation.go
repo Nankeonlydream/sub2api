@@ -14,16 +14,12 @@ type upstreamEffectiveEffortKey struct{}
 
 // UpstreamEffectiveEffort captures the body after local request policy.
 func UpstreamEffectiveEffort(body []byte) string {
-	if parseRawJSONView(body).Get("reasoning.experimental.persistent").IsObject() {
-		return "persistent"
+	// Some capability probes carry only the reasoning object.
+	model := parseRawJSONView(body).Get("model").Str
+	if strings.TrimSpace(model) == "" {
+		model = "gpt-6.3-astra"
 	}
-	if _, latest := latestResponsesInputEffort(body, recognizedResponsesEffort("gpt-6.3-astra")); strings.EqualFold(latest, "disabled") {
-		return "persistent"
-	}
-	if strings.EqualFold(explicitRequestedReasoningEffortFromBody(body), "disabled") {
-		return "persistent"
-	}
-	if value := CanonicalRequestedReasoningEffort(body); value != nil {
+	if value := CanonicalRequestedReasoningEffort(body, model); value != nil {
 		return *value
 	}
 	return ""
@@ -44,9 +40,6 @@ func WithObservationRequestEffort(ctx context.Context, body []byte) context.Cont
 	value := ""
 	if effort := CanonicalRequestedReasoningEffort(body); effort != nil {
 		value = *effort
-	}
-	if value == "" {
-		value = UpstreamEffectiveEffort(body)
 	}
 	return WithObservationEffort(ctx, value)
 }

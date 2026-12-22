@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestGPT63PublicPersistentReasoning(t *testing.T) {
@@ -1010,5 +1011,111 @@ func TestGPT63CodexCatalogPriorityAudioAndCapabilities(t *testing.T) {
 			require.Equal(t, tc.want, models[0]["input_modalities"])
 			require.Equal(t, false, models[0]["use_responses_lite"])
 		})
+	}
+}
+
+const gpt63ReplaySpace = `{"type":"message","status":"completed","id":"msg_ft_test1234","role":"assistant","content":[{"type":"output_text","text":" ","annotations":[],"logprobs":[]}]}`
+
+func TestGPT63ReplayOutbound(t *testing.T) {
+	history := `{"type":"reasoning","encrypted_content":"opaque","summary":[]}`
+	for i, effort := range []string{"low", "medium", "high", "disabled"} {
+		history += fmt.Sprintf(`,%s,{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"drawing"}]},{"type":"function_call","name":"draw","arguments":"{}","call_id":"call_%d"},{"type":"function_call_output","call_id":"call_%d","output":"done"}`, strings.Replace(gpt63ReplaySpace, "test1234", fmt.Sprint(i), 1), i, i)
+		raw := fmt.Sprintf(`{"model":"gpt-6.3-astra","store":false,"reasoning":{"effort":%q,"context":"all_turns"},"input":[%s,{"type":"configuration_update","reasoning":{"effort":%q}}]}`, effort, history, effort)
+		body := []byte(raw)
+		capture := &httpUpstreamRecorder{err: errors.New("capture outbound request")}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: capture}
+		request := adaptiveProtocolTestContext("/v1/responses", body)
+		request.Request.Header.Set("User-Agent", "Codex Desktop/1.0")
+		_, _ = svc.Forward(context.Background(), request, rawChatCompletionsTestAccount(), body)
+		require.Equal(t, raw, string(body))
+		got := gjson.ParseBytes(capture.lastBody)
+		require.Equal(t, effort, got.Get("reasoning.effort").Str)
+		require.Equal(t, "all_turns", got.Get("reasoning.context").Str)
+		require.Equal(t, "opaque", got.Get("input.0.encrypted_content").Str)
+		items := got.Get("input").Array()
+		require.Len(t, items, 2+3*(i+1))
+		require.Equal(t, effort, items[len(items)-1].Get("reasoning.effort").Str)
+		for j := 0; j <= i; j++ {
+			require.Equal(t, "drawing", items[1+3*j].Get("content.0.text").Str)
+			require.Equal(t, fmt.Sprint("call_", j), items[2+3*j].Get("call_id").Str)
+			require.Equal(t, "done", items[3+3*j].Get("output").Str)
+		}
+	}
+}
+
+func TestGPT63WeightedEncryptedAffinity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int64
+	}{{"healthy", 1}, {"disabled", 2}, {"excluded", 2}, {"full", 2}, {"plain", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+			group := int64(101071)
+			a := Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 100, GroupIDs: []int64{group}}
+			b := a
+			b.ID = 2
+			b.Priority = 0
+			a.Schedulable = tc.name != "disabled"
+			cfg := &config.Config{}
+			cfg.Gateway.OpenAIWS.LBTopK = 1
+			cfg.Gateway.OpenAIWS.SchedulerScoreWeights.Priority = 1
+			svc := &OpenAIGatewayService{
+				accountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{a, b}},
+				cache:       &schedulerTestGatewayCache{sessionBindings: map[string]int64{"openai:existing-session": 1}},
+				cfg:         cfg, rateLimitService: newOpenAIAdvancedSchedulerRateLimitService("true", "true"),
+				concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{acquireResults: map[int64]bool{1: tc.name != "full", 2: true}}),
+			}
+			ctx := context.Background()
+			if tc.name != "plain" {
+				ctx = WithOpenAIEncryptedReasoningAffinity(ctx, []byte(`{"input":[{"type":"reasoning","encrypted_content":"opaque"}]}`))
+			}
+			exclude := map[int64]struct{}{}
+			if tc.name == "excluded" {
+				exclude[1] = struct{}{}
+			}
+			selected, _, err := svc.SelectAccountWithScheduler(ctx, &group, "", "existing-session", "gpt-6.3-astra", exclude, OpenAIUpstreamTransportAny, false)
+			require.NoError(t, err)
+			require.NotNil(t, selected)
+			if selected.ReleaseFunc != nil {
+				defer selected.ReleaseFunc()
+			}
+			require.Equal(t, tc.want, selected.Account.ID)
+		})
+	}
+}
+
+func TestGPT63EffortSources(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}`, "persistent"},
+		{`{"model":"gpt-6.3-astra","reasoning":{"effort":"low","experimental":{"persistent":{}}}}`, "persistent"},
+		{`{"model":"gpt-6.3-astra","reasoning":{"effort":"low","experimental":{"persistent":{}}},"input":[{"type":"configuration_update","reasoning":{"effort":"high"}}]}`, "high"},
+		{`{"model":"gpt-6.2","reasoning":{"effort":"disabled"}}`, ""},
+	} {
+		body := []byte(tc.raw)
+		var obj map[string]any
+		require.NoError(t, json.Unmarshal(body, &obj))
+		view := newOpenAIRequestView(body)
+		for _, got := range []*string{CanonicalRequestedReasoningEffort(body), CanonicalRequestedReasoningEffortWithFields(body, view.ReasoningEffort, "", ""), CanonicalRequestedReasoningEffortFromReqBody(obj), extractOpenAIReasoningEffortFromView(view), extractOpenAIReasoningEffortFromBody(body), extractOpenAIReasoningEffort(obj)} {
+			require.Equal(t, optionalTrimmedStringPtr(tc.want), got, tc.raw)
+		}
+		require.Equal(t, tc.want, UpstreamEffectiveEffort(body))
+	}
+}
+
+func TestGPT63ReplayPreservesHistory(t *testing.T) {
+	const next = `,{"type":"function_call","call_id":"call_a"}`
+	raw := `{"store":false,"input":[` + gpt63ReplaySpace + next + `]}`
+	for _, pair := range [][2]string{
+		{"false", "true"}, {"false", `false,"conversation":"c"`}, {"false", `false,"previous_response_id":"resp_a"`},
+		{"msg_ft_", "msg_other_"}, {"assistant", "user"}, {`" "`, `"  "`}, {`" "`, `"x"`},
+		{`"status"`, `"phase":"commentary","status"`}, {`"status"`, `"encrypted_content":"opaque","status"`},
+		{`"annotations":[]`, `"annotations":[{}]`}, {`"logprobs":[]`, `"logprobs":[{}]`},
+		{next, ""}, {next, next + `,{"type":"item_reference","id":"msg_ft_test1234"}`},
+	} {
+		body := []byte(strings.Replace(raw, pair[0], pair[1], 1))
+		got, changed := cleanGPT63Replay(body)
+		require.False(t, changed, pair)
+		require.Equal(t, body, got)
 	}
 }

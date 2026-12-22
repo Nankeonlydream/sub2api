@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 )
 
@@ -53,4 +54,12 @@ func openAIInputItemHasOpaqueEncryptedContent(value gjson.Result, depth int) boo
 		return !found
 	})
 	return found
+}
+
+// Prefer the account that produced opaque Astra history. Normal sticky
+// admission, availability checks and a full slot can still force failover.
+func (req OpenAIAccountScheduleRequest) preferGPT63ReplayAccount() bool {
+	return req.Platform == PlatformOpenAI && req.EncryptedReasoning && req.StickyAccountID > 0 &&
+		strings.TrimSpace(req.SessionHash) != "" && strings.TrimSpace(req.PreviousResponseID) == "" &&
+		req.GuardianParentAccountID == 0 && req.RequiredImageCapability == "" && openai.GPT63ModelID(req.RequestedModel) != ""
 }

@@ -1192,12 +1192,16 @@ func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel 
 	if reqBody == nil {
 		return "", false
 	}
-	if publicPersistentRequestedFromReqBody(reqBody, requestedModel) {
-		return "persistent", true
+	if requestedModel == "" {
+		requestedModel, _ = reqBody["model"].(string)
 	}
 
 	if effort := latestResponsesInputEffortFromMap(reqBody, recognizedResponsesEffort(requestedModel)); effort != "" {
 		return observedOpenAIReasoningEffort(effort, requestedModel), true
+	}
+
+	if publicPersistentRequestedFromReqBody(reqBody, requestedModel) {
+		return "persistent", true
 	}
 
 	// Primary: reasoning.effort
@@ -2228,7 +2232,13 @@ func isOpenAICodexModel(model string) bool {
 
 func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidates ...string) *string {
 	model := firstNonEmpty(modelCandidates...)
+	if model == "" {
+		model = view.Model
+	}
 	_, reasoningEffort := latestResponsesInputEffort(view.body, recognizedResponsesEffort(model))
+	if reasoningEffort == "" && publicPersistentRequested(view.body, model) {
+		return optionalTrimmedStringPtr("persistent")
+	}
 	if reasoningEffort == "" {
 		reasoningEffort = view.ReasoningEffort
 	}
@@ -2241,10 +2251,6 @@ func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidate
 			return nil
 		}
 		return &normalized
-	}
-	if publicPersistentRequested(view.body, modelCandidates...) {
-		value := "persistent"
-		return &value
 	}
 
 	value := deriveOpenAIReasoningEffortFromModelCandidates(modelCandidates)
@@ -2260,7 +2266,13 @@ func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidate
 // normalizeCodexModel 会剥掉 upstreamModel 的 effort 后缀，只有原始模型名还留着。
 func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string) *string {
 	model := firstNonEmpty(modelCandidates...)
+	if model == "" {
+		model = parseRawJSONView(body).Get("model").Str
+	}
 	_, reasoningEffort := latestResponsesInputEffort(body, recognizedResponsesEffort(model))
+	if reasoningEffort == "" && publicPersistentRequested(body, model) {
+		return optionalTrimmedStringPtr("persistent")
+	}
 	if reasoningEffort == "" {
 		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
 	}
@@ -2273,10 +2285,6 @@ func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string
 			return nil
 		}
 		return &normalized
-	}
-	if publicPersistentRequested(body, modelCandidates...) {
-		value := "persistent"
-		return &value
 	}
 
 	value := deriveOpenAIReasoningEffortFromModelCandidates(modelCandidates)
@@ -2324,6 +2332,10 @@ func explicitRequestedReasoningEffortFromBody(body []byte) string {
 	if _, latest := latestResponsesInputEffort(body, nil); latest != "" {
 		return latest
 	}
+	return topLevelRequestedReasoningEffort(body)
+}
+
+func topLevelRequestedReasoningEffort(body []byte) string {
 	if !bytes.Contains(body, []byte("reasoning")) && !bytes.Contains(body, []byte("output_config")) && !JSONMayEscapePlainASCII(body) {
 		return ""
 	}
@@ -2381,7 +2393,14 @@ func explicitRequestedReasoningEffortFromBody(body []byte) string {
 // CanonicalRequestedReasoningEffortWithFields 与 CanonicalRequestedReasoningEffort 语义一致，
 // 直接消费入口单次扫描已提取的顶层 effort 字段与模型名，避免对大请求体重复扫描。
 func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, reasoningEffortTop, outputConfigEffort string, modelCandidates ...string) *string {
+	model := firstNonEmpty(modelCandidates...)
+	if model == "" {
+		model = parseRawJSONView(body).Get("model").Str
+	}
 	_, raw := latestResponsesInputEffort(body, nil)
+	if raw == "" && publicPersistentRequested(body, model) {
+		return optionalTrimmedStringPtr("persistent")
+	}
 	if raw == "" {
 		raw = strings.TrimSpace(reasoningEffort)
 	}
@@ -2392,12 +2411,9 @@ func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, r
 		raw = strings.TrimSpace(outputConfigEffort)
 	}
 	if raw != "" {
-		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(raw, firstNonEmpty(modelCandidates...)))
+		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(raw, model))
 	}
-	if publicPersistentRequested(body, modelCandidates...) {
-		value := "persistent"
-		return &value
-	}
+
 	for _, model := range modelCandidates {
 		if value := canonicalReasoningEffortFromModelSuffix(model); value != "" {
 			return &value
@@ -2411,19 +2427,27 @@ func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, r
 // Empty or unknown values return nil. "max" is preserved even for models that
 // later persist "xhigh".
 func CanonicalRequestedReasoningEffort(body []byte, modelCandidates ...string) *string {
-	if raw := explicitRequestedReasoningEffortFromBody(body); raw != "" {
-		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(raw, firstNonEmpty(modelCandidates...)))
+	model := firstNonEmpty(modelCandidates...)
+	if model == "" {
+		model = parseRawJSONView(body).Get("model").Str
 	}
-	if publicPersistentRequested(body, modelCandidates...) {
-		value := "persistent"
-		return &value
+	_, raw := latestResponsesInputEffort(body, nil)
+	if raw == "" && publicPersistentRequested(body, model) {
+		return optionalTrimmedStringPtr("persistent")
 	}
+	if raw == "" {
+		raw = topLevelRequestedReasoningEffort(body)
+	}
+	if raw != "" {
+		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(raw, model))
+	}
+
 	for _, model := range modelCandidates {
 		if value := canonicalReasoningEffortFromModelSuffix(model); value != "" {
 			return &value
 		}
 	}
-	if model := strings.TrimSpace(gjson.GetBytes(body, "model").String()); model != "" {
+	if model := strings.TrimSpace(parseRawJSONView(body).Get("model").Str); model != "" {
 		if value := canonicalReasoningEffortFromModelSuffix(model); value != "" {
 			return &value
 		}
@@ -3315,6 +3339,16 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 	if reqBody == nil {
 		return CanonicalRequestedReasoningEffort(nil, modelCandidates...)
 	}
+	model := firstNonEmpty(modelCandidates...)
+	if model == "" {
+		model, _ = reqBody["model"].(string)
+	}
+	if latest := latestResponsesInputEffortFromMap(reqBody, nil); latest != "" {
+		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(latest, model))
+	}
+	if publicPersistentRequestedFromReqBody(reqBody, model) {
+		return optionalTrimmedStringPtr("persistent")
+	}
 	raw := ""
 	if reasoning, ok := reqBody["reasoning"].(map[string]any); ok {
 		if effort, ok := reasoning["effort"].(string); ok {
@@ -3326,15 +3360,8 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 			raw = strings.TrimSpace(effort)
 		}
 	}
-	if latest := latestResponsesInputEffortFromMap(reqBody, nil); latest != "" {
-		raw = latest
-	}
 	if raw != "" {
-		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(raw, firstNonEmpty(modelCandidates...)))
-	}
-	if publicPersistentRequestedFromReqBody(reqBody, modelCandidates...) {
-		value := "persistent"
-		return &value
+		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(raw, model))
 	}
 	return CanonicalRequestedReasoningEffort(nil, modelCandidates...)
 }
@@ -3384,7 +3411,10 @@ func canonicalRequestedOpenAIReasoningEffort(raw, model string) string {
 }
 
 func publicPersistentRequested(body []byte, modelCandidates ...string) bool {
-	if !gjson.GetBytes(body, "reasoning.experimental.persistent").IsObject() {
+	if !bytes.Contains(body, []byte("persistent")) && !JSONMayEscapePlainASCII(body) {
+		return false
+	}
+	if !parseRawJSONView(body).Get("reasoning.experimental.persistent").IsObject() {
 		return false
 	}
 	model := firstNonEmpty(modelCandidates...)

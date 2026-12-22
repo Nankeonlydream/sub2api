@@ -575,7 +575,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 	SetActualOpenAIUpstreamEndpoint(c, openAIResponsesUpstreamEndpoint)
 	if account.IsOpenAI() && (account.IsOpenAIApiKey() || account.IsOpenAIOAuthLike()) {
-		normalizedReasoningBody, reasoningChanged, reasoningErr := normalizeOpenAIResponsesReasoningContentReplayProtected(body, s.preserveOpenAIAgentHistory(body))
+		preserveHistory := s.preserveOpenAIAgentHistory(body)
+		if codexClient && account.IsOpenAIApiKey() && openai.GPT63ModelID(reqModel) != "" &&
+			!preserveHistory && !openAIAgentRecoveryPreservesHistory(ctx) && !isControlledExperiment(ctx) {
+			if cleaned, changed := cleanGPT63Replay(body); changed {
+				body, originalBody = cleaned, cleaned
+				requestView = newOpenAIRequestView(body)
+			}
+		}
+		normalizedReasoningBody, reasoningChanged, reasoningErr := normalizeOpenAIResponsesReasoningContentReplayProtected(body, preserveHistory)
 		if reasoningErr != nil {
 			return nil, fmt.Errorf("normalize OpenAI Responses reasoning content replay: %w", reasoningErr)
 		}

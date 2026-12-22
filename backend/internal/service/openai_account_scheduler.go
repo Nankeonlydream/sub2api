@@ -882,6 +882,9 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		req.StickyAccountID = conversationPreferredAccount(ctx, req.GroupID, req.StickyAccountID)
 	}
 
+	if req.preferGPT63ReplayAccount() {
+		req.StickyWeighted = false
+	}
 	// For a new Qwen session, retain the original empty observation until the
 	// atomic claim. Learning a concurrent first turn's owner here would turn a
 	// capacity escape into an authorized overwrite of that fresh binding.
@@ -1046,7 +1049,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		return nil, true, nil
 	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
-	if escapeCfg.enabled && !req.StrictSessionAffinity && s.shouldRebalancePrioritySticky(ctx, req, account) {
+	if escapeCfg.enabled && !req.StrictSessionAffinity && !req.preferGPT63ReplayAccount() && s.shouldRebalancePrioritySticky(ctx, req, account) {
 		slog.Info("sticky_escape_triggered", "account_id", accountID, "reason", "priority_capacity_imbalance")
 		return nil, true, nil
 	}
