@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -26,6 +27,17 @@ func (s *imageTaskMemoryStore) Save(_ context.Context, task *ImageTaskRecord, tt
 	s.task = &copy
 	s.ttl = ttl
 	return nil
+}
+
+func (s *imageTaskMemoryStore) CompareAndSwap(ctx context.Context, before, after *ImageTaskRecord, ttl time.Duration) (bool, error) {
+	if !reflect.DeepEqual(s.task, before) {
+		return false, nil
+	}
+	if ttl == 0 {
+		ttl = s.ttl
+	}
+	err := s.Save(ctx, after, ttl)
+	return err == nil, err
 }
 
 func (s *imageTaskMemoryStore) Get(_ context.Context, _ string) (*ImageTaskRecord, error) {
@@ -68,6 +80,29 @@ func TestImageTaskServiceLifecycleAndOwnership(t *testing.T) {
 	require.NotNil(t, completed.CompletedAt)
 }
 
+func TestImageTaskServiceConfiguredResultTTLIsUsedForTerminalRetention(t *testing.T) {
+	store := &imageTaskMemoryStore{}
+	processingTTL := 2 * time.Hour
+	resultTTL := 7 * time.Minute
+	svc := NewImageTaskServiceWithResultTTL(store, processingTTL, 10*time.Minute, resultTTL)
+	created, err := svc.Create(context.Background(), ImageTaskOwner{UserID: 1, APIKeyID: 2})
+	require.NoError(t, err)
+	require.Equal(t, processingTTL, store.ttl)
+
+	require.NoError(t, svc.Complete(context.Background(), created.ID, http.StatusOK, json.RawMessage(`{"data":[]}`)))
+	require.Equal(t, resultTTL, store.ttl)
+	require.InDelta(t, time.Now().Add(resultTTL).Unix(), store.task.ExpiresAt, 2)
+}
+
+func TestImageTaskServiceInvalidResultTTLFallsBackWithoutChangingExecutionTimeout(t *testing.T) {
+	svc := NewImageTaskServiceWithResultTTL(&imageTaskMemoryStore{}, time.Hour, 10*time.Minute, 0)
+	require.Equal(t, defaultImageTaskTTL, svc.resultTTL)
+	require.Equal(t, 10*time.Minute, svc.ExecutionTimeout())
+
+	svc = NewImageTaskServiceWithResultTTL(&imageTaskMemoryStore{}, time.Hour, 10*time.Minute, -time.Second)
+	require.Equal(t, defaultImageTaskTTL, svc.resultTTL)
+}
+
 func TestImageTaskServiceInvalidResultBecomesFailed(t *testing.T) {
 	store := &imageTaskMemoryStore{}
 	svc := NewImageTaskServiceWithOptions(store, time.Hour, time.Minute)
@@ -95,6 +130,16 @@ func TestImageTaskServiceExpiresAbandonedProcessingTask(t *testing.T) {
 	require.Equal(t, ImageTaskStatusProcessing, got.Status)
 
 	store.task.CreatedAt = time.Now().Add(-12 * time.Hour).Unix()
+	// An active upload can outlive the execution deadline.
+	store.task.ExecutionUntil = time.Now().Add(-time.Minute).UnixMilli()
+	store.task.UploadClaim = "in-progress"
+	store.task.UploadUntil = time.Now().Add(time.Minute).UnixMilli()
+	got, err = svc.Get(context.Background(), owner, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, ImageTaskStatusProcessing, got.Status)
+
+	// Simulate a legacy record with only CreatedAt to determine its age.
+	store.task.ExecutionUntil, store.task.UploadUntil, store.task.UploadClaim = 0, 0, ""
 	got, err = svc.Get(context.Background(), owner, created.ID)
 	require.NoError(t, err)
 	require.Equal(t, ImageTaskStatusFailed, got.Status)
