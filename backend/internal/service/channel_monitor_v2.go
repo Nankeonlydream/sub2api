@@ -126,26 +126,30 @@ type ChannelMonitorV2Filter struct {
 }
 
 type ChannelMonitorV2Metric struct {
-	HasSamples               bool                    `json:"has_samples"`
-	SuccessRequests          int64                   `json:"success_requests"`
-	ErrorRequests            int64                   `json:"error_requests"`
-	RequestCount             int64                   `json:"request_count"`
-	InputTokens              int64                   `json:"input_tokens"`
-	OutputTokens             int64                   `json:"output_tokens"`
-	CacheCreationTokens      int64                   `json:"cache_creation_tokens"`
-	CacheReadTokens          int64                   `json:"cache_read_tokens"`
-	TokenCount               int64                   `json:"token_count"`
-	RPM                      float64                 `json:"rpm"`
-	TPM                      float64                 `json:"tpm"`
-	ErrorRate                float64                 `json:"error_rate"`
-	SuccessRate              float64                 `json:"success_rate"`
-	CacheRate                float64                 `json:"cache_rate"`
-	CacheRateNumerator       int64                   `json:"cache_rate_numerator"`
-	CacheRateDenominator     int64                   `json:"cache_rate_denominator"`
-	TTFT                     ChannelMonitorV2Latency `json:"ttft"`
-	Duration                 ChannelMonitorV2Latency `json:"duration"`
-	UpstreamAffectedRequests *int64                  `json:"upstream_affected_requests,omitempty"`
-	UpstreamAttemptCount     *int64                  `json:"upstream_attempt_count,omitempty"`
+	HasSamples                bool                    `json:"has_samples"`
+	SuccessRequests           int64                   `json:"success_requests"`
+	ErrorRequests             int64                   `json:"error_requests"`
+	RequestCount              int64                   `json:"request_count"`
+	InputTokens               int64                   `json:"input_tokens"`
+	OutputTokens              int64                   `json:"output_tokens"`
+	CacheCreationTokens       int64                   `json:"cache_creation_tokens"`
+	CacheReadTokens           int64                   `json:"cache_read_tokens"`
+	TokenCount                int64                   `json:"token_count"`
+	RPM                       float64                 `json:"rpm"`
+	TPM                       float64                 `json:"tpm"`
+	ErrorRate                 float64                 `json:"error_rate"`
+	SuccessRate               float64                 `json:"success_rate"`
+	CacheRate                 float64                 `json:"cache_rate"`
+	HasCacheEligibleSamples   bool                    `json:"has_cache_eligible_samples"`
+	CacheEligibleRate         float64                 `json:"cache_eligible_rate"`
+	CacheEligibleReadTokens   int64                   `json:"cache_eligible_read_tokens"`
+	CacheEligiblePromptTokens int64                   `json:"cache_eligible_prompt_tokens"`
+	CacheRateNumerator        int64                   `json:"cache_rate_numerator"`
+	CacheRateDenominator      int64                   `json:"cache_rate_denominator"`
+	TTFT                      ChannelMonitorV2Latency `json:"ttft"`
+	Duration                  ChannelMonitorV2Latency `json:"duration"`
+	UpstreamAffectedRequests  *int64                  `json:"upstream_affected_requests,omitempty"`
+	UpstreamAttemptCount      *int64                  `json:"upstream_attempt_count,omitempty"`
 }
 
 type ChannelMonitorV2Latency struct {
@@ -718,7 +722,7 @@ func redactChannelMonitorV2PublicConfig(cfg *ChannelMonitorV2Config) {
 }
 
 // redactChannelMonitorV2Metric zeros absolute volume counters while keeping rates
-// (error_rate, success_rate, cache_rate) and latency percentiles.
+// and latency percentiles.
 // When hideThroughput is true, also zeros RPM/TPM so users cannot reverse-estimate
 // fleet scale from rate × window length.
 func redactChannelMonitorV2Metric(m *ChannelMonitorV2Metric, hideThroughput bool) {
@@ -736,6 +740,8 @@ func redactChannelMonitorV2Metric(m *ChannelMonitorV2Metric, hideThroughput bool
 	m.TokenCount = 0
 	m.CacheRateNumerator = 0
 	m.CacheRateDenominator = 0
+	m.CacheEligibleReadTokens = 0
+	m.CacheEligiblePromptTokens = 0
 	// Latency sample_count is also a volume signal.
 	m.TTFT.SampleCount = 0
 	m.Duration.SampleCount = 0

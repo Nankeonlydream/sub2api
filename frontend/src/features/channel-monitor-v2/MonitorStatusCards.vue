@@ -234,7 +234,7 @@ const time = (value: number | string) => new Date(value).toLocaleTimeString(loca
 function metrics(row: MonitorMatrixRow) {
   const sampled = hasMonitorSamples(row.metrics)
   return [
-    { name: t('channelMonitorV2.cards.cache'), value: sampled ? formatMonitorPercent(row.metrics.cache_rate) : '—', color: 'text-gray-800 dark:text-gray-100' },
+    { name: t('channelMonitorV2.cards.cache'), value: sampled && row.metrics.has_cache_eligible_samples ? formatMonitorPercent(row.metrics.cache_eligible_rate) : '—', color: 'text-gray-800 dark:text-gray-100' },
     { name: t('channelMonitorV2.cards.availability'), value: sampled ? formatMonitorPercent(1 - row.metrics.error_rate) : '—', color: sampled && row.health.error_rate === 'healthy' ? 'text-emerald-600 dark:text-emerald-300' : 'text-gray-800 dark:text-gray-100' },
     { name: t('channelMonitorV2.cards.ttft'), title: t('channelMonitorV2.metrics.ttftP50'), value: row.metrics.ttft.p50_ms == null ? '—' : formatMonitorMs(row.metrics.ttft.p50_ms), color: 'text-gray-800 dark:text-gray-100' }
   ]
@@ -248,7 +248,7 @@ function trafficLabel(row: MonitorMatrixRow, bar: TrafficBar) {
 function trafficSample(bucket: MonitorMatrixBucket) {
   return t('channelMonitorV2.cards.sampleDetails', {
     time: dateTime(bucket.bucket_start), availability: formatMonitorPercent(1 - bucket.metrics.error_rate),
-    cache: formatMonitorPercent(bucket.metrics.cache_rate), ttft: formatMonitorMs(bucket.metrics.ttft.p50_ms),
+    cache: bucket.metrics.has_cache_eligible_samples ? formatMonitorPercent(bucket.metrics.cache_eligible_rate) : '—', ttft: formatMonitorMs(bucket.metrics.ttft.p50_ms),
   })
 }
 function candyTooltip(result: MonitorCandyResult, model?: string, effort?: string) {

@@ -716,6 +716,7 @@ func TestRedactChannelMonitorV2MetricKeepsRates(t *testing.T) {
 		InputTokens: 1, OutputTokens: 2, CacheCreationTokens: 3, CacheReadTokens: 4,
 		TokenCount: 10, RPM: 12, TPM: 34, ErrorRate: 0.1, SuccessRate: 0.9,
 		CacheRate: 0.5, CacheRateNumerator: 4, CacheRateDenominator: 8,
+		HasCacheEligibleSamples: true, CacheEligibleRate: 0.7, CacheEligibleReadTokens: 7, CacheEligiblePromptTokens: 10,
 		TTFT: ChannelMonitorV2Latency{SampleCount: 50, P50Ms: &p50},
 	}
 	upstream := int64(3)
@@ -725,6 +726,10 @@ func TestRedactChannelMonitorV2MetricKeepsRates(t *testing.T) {
 	require.Zero(t, m.ErrorRequests)
 	require.Zero(t, m.TokenCount)
 	require.Zero(t, m.CacheRateNumerator)
+	require.True(t, m.HasCacheEligibleSamples)
+	require.Zero(t, m.CacheEligibleReadTokens)
+	require.Zero(t, m.CacheEligiblePromptTokens)
+	require.InDelta(t, 0.7, m.CacheEligibleRate, 0.0001)
 	require.Zero(t, m.TTFT.SampleCount)
 	require.Nil(t, m.UpstreamAffectedRequests)
 	require.InDelta(t, 0.1, m.ErrorRate, 0.0001)
