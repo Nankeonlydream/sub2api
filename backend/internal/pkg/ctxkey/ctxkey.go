@@ -94,3 +94,17 @@ const (
 	// ClaudeCodeVersion stores the extracted Claude Code version from User-Agent (e.g. "2.1.22")
 	ClaudeCodeVersion Key = "ctx_claude_code_version"
 )
+
+// GPT63StreamKey is local to the Gin request. Only allowlisted enums and
+// aggregate counts may be attached to the access log.
+const GPT63StreamKey = "gpt63_stream_observation"
+
+type GPT63StreamObservation struct {
+	Requested      string
+	Forwarded      string
+	Echo           string
+	EchoPersistent bool
+	ReplayCleaned  bool
+	RequestBytes   int64
+	InputTokens    int
+}

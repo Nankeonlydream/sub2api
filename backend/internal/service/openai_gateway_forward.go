@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
@@ -574,11 +575,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body, startTime)
 	}
 	SetActualOpenAIUpstreamEndpoint(c, openAIResponsesUpstreamEndpoint)
+	replayCleaned := false
 	if account.IsOpenAI() && (account.IsOpenAIApiKey() || account.IsOpenAIOAuthLike()) {
 		preserveHistory := s.preserveOpenAIAgentHistory(body)
 		if codexClient && account.IsOpenAIApiKey() && openai.GPT63ModelID(reqModel) != "" &&
 			!preserveHistory && !openAIAgentRecoveryPreservesHistory(ctx) && !isControlledExperiment(ctx) {
 			if cleaned, changed := cleanGPT63Replay(body); changed {
+				replayCleaned = true
 				body, originalBody = cleaned, cleaned
 				requestView = newOpenAIRequestView(body)
 			}
@@ -2025,6 +2028,20 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			imageCount = streamResult.imageCount
 			imageOutputSizes = streamResult.imageOutputSizes
 			searchCount = streamResult.searchCount
+			if codexClient && account.IsOpenAIApiKey() && openai.GPT63ModelID(upstreamModel) != "" {
+				o := ctxkey.GPT63StreamObservation{
+					Requested: "missing", Forwarded: gpt63LogEffort(reasoningEffortValue),
+					Echo: gpt63LogEffort(streamResult.effortEcho), EchoPersistent: streamResult.persistentEcho,
+					ReplayCleaned: replayCleaned, RequestBytes: upstreamReq.ContentLength,
+				}
+				if requested := RequestedReasoningEffortFromContext(ctx); requested != nil {
+					o.Requested = gpt63LogEffort(*requested)
+				}
+				if usage != nil {
+					o.InputTokens = usage.InputTokens
+				}
+				c.Set(ctxkey.GPT63StreamKey, o)
+			}
 		} else {
 			nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
 			if phaseErr := openAIHTTPPhaseError(resp); phaseErr != nil {

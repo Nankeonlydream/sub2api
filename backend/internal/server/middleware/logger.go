@@ -91,6 +91,19 @@ func Logger() gin.HandlerFunc {
 			fields = append(fields, zap.String("model", model))
 		}
 
+		if observed, ok := c.Get(ctxkey.GPT63StreamKey); ok {
+			if o, ok := observed.(ctxkey.GPT63StreamObservation); ok {
+				fields = append(fields,
+					zap.String("gpt63_requested", o.Requested),
+					zap.String("gpt63_forwarded", o.Forwarded),
+					zap.String("gpt63_echo", o.Echo),
+					zap.Bool("gpt63_echo_persistent", o.EchoPersistent),
+					zap.Bool("gpt63_replay_cleaned", o.ReplayCleaned),
+					zap.Int64("gpt63_request_bytes", o.RequestBytes),
+					zap.Int("gpt63_input_tokens", o.InputTokens))
+			}
+		}
+
 		l := logger.FromContext(c.Request.Context()).With(fields...)
 		l.Info("http request completed", zap.Time("completed_at", endTime))
 

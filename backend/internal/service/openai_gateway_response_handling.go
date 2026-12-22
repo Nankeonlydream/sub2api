@@ -21,6 +21,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -36,6 +37,8 @@ import (
 
 // openaiStreamingResult streaming response result
 type openaiStreamingResult struct {
+	effortEcho       string
+	persistentEcho   bool
 	agentCompleted   bool
 	clientDisconnect bool
 	usage            *OpenAIUsage
@@ -461,6 +464,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	// Dedup search tool calls across SSE events (item.done + response.completed
 	// both list the same call_id — counting both would ~2× the surcharge).
 	streamSearchSeen := make(map[string]struct{})
+	var effortEcho string
+	var persistentEcho bool
+	observeEffort := account != nil && account.IsOpenAIApiKey() && openai.GPT63ModelID(mappedModel) != ""
 	resultWithUsage := func() *openaiStreamingResult {
 		if usage != nil && (!protectionTerminalSuccessful || clientDisconnected) {
 			usage.CacheReadKnown = false
@@ -469,6 +475,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			markPriorityDownstreamDisconnect(ctx)
 		}
 		return &openaiStreamingResult{
+			effortEcho:       effortEcho,
+			persistentEcho:   persistentEcho,
 			agentCompleted:   agentCompleted && !sawFailedEvent && !clientDisconnected,
 			usage:            usage,
 			clientDisconnect: clientDisconnected,
@@ -712,6 +720,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				suppressCurrentEvent = true
 			}
 			observer.ObserveOpenAI(dataBytes, eventType)
+			if observeEffort && (eventType == "response.completed" || eventType == "response.done") {
+				effortEcho, persistentEcho = gpt63TerminalEffort(dataBytes)
+			}
 			// 初始上游 data 的 type 只解析一次：原始值保持终止事件的精确匹配，规范化值供后续分支复用。
 			if openAIStreamEventIsTerminalWithType(data, eventType) {
 				sawTerminalEvent = true
