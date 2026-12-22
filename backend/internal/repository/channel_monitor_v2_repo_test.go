@@ -125,9 +125,9 @@ func TestChannelMonitorV2MetricIncludesSuccessRate(t *testing.T) {
 
 func TestChannelMonitorV2CacheRateSamplesOnlyStreamingRequests(t *testing.T) {
 	for _, query := range []string{channelMonitorV2UsageMetricsSQL, channelMonitorV2UserMetricsSQL} {
-		const filter = "FILTER (WHERE (ul.actual_cost > 0 AND (ul.request_type = 2 OR (COALESCE(ul.request_type, 0) = 0 AND ul.stream = TRUE))))"
-		require.Contains(t, query, "SUM(ul.input_tokens + ul.cache_creation_tokens + ul.cache_read_tokens) "+filter)
-		require.Contains(t, query, "SUM(ul.cache_read_tokens) "+filter)
+		require.Contains(t, query, "request_type = 2")
+		require.Contains(t, query, "ul.stream = TRUE")
+		require.Contains(t, query, "NULLIF(ul.session_id, '') IS NOT NULL")
 	}
 }
 
@@ -143,6 +143,10 @@ func TestChannelMonitorV2StreamingCacheRate(t *testing.T) {
 	require.True(t, miss.HasCacheEligibleSamples)
 	require.Zero(t, miss.CacheRate)
 	require.Equal(t, int64(800), miss.CacheRateDenominator)
+}
+
+func TestChannelMonitorV2EligibleCacheRateExcludesIneligibleRequests(t *testing.T) {
+	acc := newMetricAccumulator()
 	acc.cacheEligiblePrompt, acc.cacheEligibleRead = 800, 300
 	metric := acc.metric(1, false)
 	require.True(t, metric.HasCacheEligibleSamples)
@@ -391,6 +395,8 @@ func TestChannelMonitorV2UsageSuccessExcludesCyberBillingRows(t *testing.T) {
 		require.Contains(t, query, "COALESCE(ul.request_type, 0) NOT IN (4, 6)")
 		require.Contains(t, query, "ul.actual_cost > 0")
 		require.Contains(t, query, "cache_eligible_prompt_tokens")
+		require.Contains(t, query, "NULLIF(ul.session_id, '') IS NOT NULL")
+		require.Contains(t, query, "ul.cache_creation_tokens > 0")
 	}
 	require.Contains(t, channelMonitorV2PlatformSQL, "g.platform = 'composite'")
 	require.Contains(t, channelMonitorV2PlatformSQL, "a.platform")

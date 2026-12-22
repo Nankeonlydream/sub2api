@@ -13,7 +13,7 @@ const channelMonitorV2ModelSQL = `COALESCE(NULLIF(TRIM(ul.requested_model), ''),
 
 // Cache-rate samples are limited to streaming requests. request_type=0 keeps legacy rows
 // compatible by falling back to the original stream flag.
-const channelMonitorV2StreamCacheFilterUL = "(" + usageLogSuccessFilterUL + " AND (ul.request_type = 2 OR (COALESCE(ul.request_type, 0) = 0 AND ul.stream = TRUE)))"
+const channelMonitorV2StreamCacheFilterUL = "(" + usageLogSuccessFilterUL + " AND (ul.request_type = 2 OR (COALESCE(ul.request_type, 0) = 0 AND ul.stream = TRUE)) AND (NULLIF(ul.session_id, '') IS NOT NULL OR ul.cache_read_tokens > 0 OR ul.cache_creation_tokens > 0))"
 
 // Tiered retention balances UI windows against storage:
 //
