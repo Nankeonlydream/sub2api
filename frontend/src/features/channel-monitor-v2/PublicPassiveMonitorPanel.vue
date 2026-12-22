@@ -138,7 +138,7 @@
         />
         <MetricCell
           :label="t('channelMonitorV2.metrics.cacheRate')"
-          :value="formatMonitorPercent(monitoring.window.metrics.cache_rate)"
+          :value="monitoring.window.metrics.has_cache_eligible_samples ? formatMonitorPercent(monitoring.window.metrics.cache_rate) : '—'"
           :detail="t('channelMonitorV2.metrics.cacheDetail')"
           :state="healthState(monitoring.window.health?.cache || monitoring.window.health?.overall)"
         />
@@ -223,7 +223,7 @@
                   <small v-if="item.metrics" class="text-xs text-gray-400">{{ formatLatencyKpiSecondary(item.metrics.ttft.avg_ms, item.metrics.ttft.p90_ms, item.metrics.ttft.p95_ms) }}</small>
                 </td>
                 <td>{{ item.metrics ? formatMonitorTokensPerSecond(item.metrics.tpm) : '-' }}</td>
-                <td>{{ item.metrics ? formatMonitorPercent(item.metrics.cache_rate) : '-' }}</td>
+                <td>{{ item.metrics?.has_cache_eligible_samples ? formatMonitorPercent(item.metrics.cache_rate) : '-' }}</td>
                 <td>{{ item.metrics ? formatMonitorThroughput(item.metrics.rpm) : '-' }}</td>
               </tr>
             </tbody>

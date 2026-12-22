@@ -29,7 +29,7 @@ it('orders platform sections by the configured display order', () => {
 it('uses the group name and shows three side-by-side metrics above the history', () => {
   const now = Date.parse('2026-09-28T01:00:00Z')
   const row = { platform: 'openai', group_id: 7, group_name: 'Group One', model: 'test-model', group_rate_multiplier: 0.2,
-    metrics: { has_samples: true, request_count: 0, cache_rate: 0.837, error_rate: 0.001, ttft: { p50_ms: 15000 } },
+    metrics: { has_samples: true, request_count: 0, cache_rate: 0.837, cache_eligible_rate: 0.71, has_cache_eligible_samples: true, cache_eligible_prompt_tokens: 0, cache_eligible_read_tokens: 0, error_rate: 0.001, ttft: { p50_ms: 15000 } },
     health: { overall: 'healthy', error_rate: 'healthy' }, buckets: [],
     candy: { model: 'model', reasoning_effort: 'medium', interval_minutes: 1, results: [{ checked_at: '2026-09-28T00:59:00Z', verdict: 'incorrect', latency_ms: 50 }] },
   } as MonitorMatrixRow
@@ -40,7 +40,7 @@ it('uses the group name and shows three side-by-side metrics above the history',
   expect(card.findAll('dl dt').map(label => label.text())).toEqual([
     'channelMonitorV2.cards.cache', 'channelMonitorV2.cards.availability', 'channelMonitorV2.cards.ttft',
   ])
-  expect(card.findAll('dl dd').map(value => value.text())).toEqual(['83.7%', '99.9%', '15.0s'])
+  expect(card.findAll('dl dd').map(value => value.text())).toEqual(['71.0%', '99.9%', '15.0s'])
   expect(card.findAll('dl dd')[1].classes()).toContain('text-emerald-600')
   expect(card.find('[data-testid="monitor-card-availability"]').exists()).toBe(false)
   expect(wrapper.text()).toContain('channelMonitorV2.candy.states.incorrect')
@@ -67,13 +67,13 @@ afterEach(() => {
 })
 
 function hoverFixture() {
-  const metrics = { has_samples: true, request_count: 0, cache_rate: 0.881, error_rate: 0, ttft: { p50_ms: 8000 } }
+  const metrics = { has_samples: true, request_count: 0, cache_rate: 0.881, cache_eligible_rate: 0.881, has_cache_eligible_samples: true, cache_eligible_prompt_tokens: 100, cache_eligible_read_tokens: 88, error_rate: 0, ttft: { p50_ms: 8000 } }
   const row = {
     platform: 'openai', group_id: 7, group_name: 'Demo group', metrics,
     health: { overall: 'healthy', error_rate: 'healthy' },
     buckets: [
       { bucket_start: '2026-09-28T00:06:00Z', metrics, health: { overall: 'healthy' } },
-      { bucket_start: '2026-09-28T00:07:00Z', metrics: { ...metrics, cache_rate: 0.5, error_rate: 0.25, ttft: { p50_ms: null } }, health: { overall: 'warning' } },
+      { bucket_start: '2026-09-28T00:07:00Z', metrics: { ...metrics, cache_rate: 0.5, cache_eligible_rate: 0.5, error_rate: 0.25, ttft: { p50_ms: null } }, health: { overall: 'warning' } },
     ],
     candy: { model: 'demo', reasoning_effort: 'medium', interval_minutes: 1, results: [{ checked_at: '2026-09-28T00:59:00Z', verdict: 'error', latency_ms: 1500 }] },
   } as MonitorMatrixRow

@@ -43,6 +43,10 @@ export interface MonitorMetric {
   tpm: number
   error_rate: number
   cache_rate: number
+  has_cache_eligible_samples: boolean
+  cache_eligible_rate: number
+  cache_eligible_prompt_tokens: number
+  cache_eligible_read_tokens: number
   cache_rate_numerator: number
   cache_rate_denominator: number
   ttft: LatencyMetric

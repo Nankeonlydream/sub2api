@@ -47,7 +47,7 @@ func channelMonitorV2RecentSampleFactsSQL(modelClause string) string {
 	}
 	// $5 is the normalized minimum sample. HAVING runs before LIMIT, so the 18
 	// rows are the newest buckets that can be scored, not the newest noisy ones.
-	return fmt.Sprintf(`SELECT s.bucket_start, s.platform, s.group_id, s.success_requests, s.error_requests, s.upstream_affected, s.upstream_attempts, s.input_tokens, s.output_tokens, s.cache_creation_tokens, s.cache_read_tokens, s.ttft_sum_ms, s.ttft_count, s.duration_sum_ms, s.duration_count
+	return fmt.Sprintf(`SELECT s.bucket_start, s.platform, s.group_id, s.success_requests, s.error_requests, s.upstream_affected, s.upstream_attempts, s.input_tokens, s.output_tokens, s.cache_creation_tokens, s.cache_read_tokens, s.cache_eligible_prompt_tokens, s.cache_eligible_read_tokens, s.ttft_sum_ms, s.ttft_count, s.duration_sum_ms, s.duration_count
 FROM unnest($1::text[], $2::bigint[]) AS keys(platform, group_id)
 CROSS JOIN LATERAL (
   SELECT m.bucket_start, m.platform, m.group_id,
@@ -59,6 +59,8 @@ CROSS JOIN LATERAL (
          SUM(m.output_tokens)::bigint AS output_tokens,
          SUM(m.cache_creation_tokens)::bigint AS cache_creation_tokens,
          SUM(m.cache_read_tokens)::bigint AS cache_read_tokens,
+         SUM(m.cache_eligible_prompt_tokens)::bigint AS cache_eligible_prompt_tokens,
+         SUM(m.cache_eligible_read_tokens)::bigint AS cache_eligible_read_tokens,
          SUM(m.ttft_sum_ms)::bigint AS ttft_sum_ms,
          SUM(m.ttft_count)::bigint AS ttft_count,
          SUM(m.duration_sum_ms)::bigint AS duration_sum_ms,
@@ -221,7 +223,7 @@ func (r *channelMonitorV2Repository) loadRecentSampleBuckets(ctx context.Context
 	for rows.Next() {
 		var bucket time.Time
 		var fact channelMonitorV2Fact
-		if err := rows.Scan(&bucket, &fact.Platform, &fact.GroupID, &fact.Success, &fact.Errors, &fact.UpstreamAffected, &fact.UpstreamAttempts, &fact.Input, &fact.Output, &fact.CacheCreation, &fact.CacheRead, &fact.TTFTSum, &fact.TTFTCount, &fact.DurationSum, &fact.DurationCount); err != nil {
+		if err := rows.Scan(&bucket, &fact.Platform, &fact.GroupID, &fact.Success, &fact.Errors, &fact.UpstreamAffected, &fact.UpstreamAttempts, &fact.Input, &fact.Output, &fact.CacheCreation, &fact.CacheRead, &fact.CacheEligiblePrompt, &fact.CacheEligibleRead, &fact.TTFTSum, &fact.TTFTCount, &fact.DurationSum, &fact.DurationCount); err != nil {
 			return nil, fmt.Errorf("scan recent monitor samples: %w", err)
 		}
 		// SQL already applies this bound. Keep it here so a row that does not

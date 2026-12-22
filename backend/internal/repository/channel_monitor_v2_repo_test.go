@@ -123,6 +123,36 @@ func TestChannelMonitorV2MetricIncludesSuccessRate(t *testing.T) {
 	require.NotNil(t, adminMetric.UpstreamAffectedRequests)
 }
 
+func TestChannelMonitorV2CacheRateSamplesOnlyStreamingRequests(t *testing.T) {
+	for _, query := range []string{channelMonitorV2UsageMetricsSQL, channelMonitorV2UserMetricsSQL} {
+		const filter = "FILTER (WHERE (ul.actual_cost > 0 AND (ul.request_type = 2 OR (COALESCE(ul.request_type, 0) = 0 AND ul.stream = TRUE))))"
+		require.Contains(t, query, "SUM(ul.input_tokens + ul.cache_creation_tokens + ul.cache_read_tokens) "+filter)
+		require.Contains(t, query, "SUM(ul.cache_read_tokens) "+filter)
+	}
+}
+
+func TestChannelMonitorV2StreamingCacheRate(t *testing.T) {
+	acc := newMetricAccumulator()
+	acc.input, acc.cacheRead = 9000, 1000
+	syncOnly := acc.metric(1, false)
+	require.False(t, syncOnly.HasCacheEligibleSamples)
+	require.Zero(t, syncOnly.CacheRateDenominator)
+	require.Equal(t, int64(10000), syncOnly.TokenCount)
+	acc.cacheEligiblePrompt = 800
+	miss := acc.metric(1, false)
+	require.True(t, miss.HasCacheEligibleSamples)
+	require.Zero(t, miss.CacheRate)
+	require.Equal(t, int64(800), miss.CacheRateDenominator)
+	acc.cacheEligiblePrompt, acc.cacheEligibleRead = 800, 300
+	metric := acc.metric(1, false)
+	require.True(t, metric.HasCacheEligibleSamples)
+	require.InDelta(t, 0.375, metric.CacheEligibleRate, 0.0001)
+	require.Equal(t, int64(800), metric.CacheEligiblePromptTokens)
+	require.Equal(t, int64(300), metric.CacheEligibleReadTokens)
+	require.Equal(t, metric.CacheEligibleRate, metric.CacheRate)
+	require.Equal(t, int64(300), metric.CacheRateNumerator)
+}
+
 func TestChannelMonitorV2WhereOmitsSoftDeletedGroups(t *testing.T) {
 	filter := service.ChannelMonitorV2Filter{Start: time.Unix(1, 0), End: time.Unix(2, 0)}
 	cfg := service.ChannelMonitorV2Config{
@@ -360,10 +390,19 @@ func TestChannelMonitorV2UsageSuccessExcludesCyberBillingRows(t *testing.T) {
 	for _, query := range []string{channelMonitorV2UsageMetricsSQL, channelMonitorV2UserMetricsSQL} {
 		require.Contains(t, query, "COALESCE(ul.request_type, 0) NOT IN (4, 6)")
 		require.Contains(t, query, "ul.actual_cost > 0")
+		require.Contains(t, query, "cache_eligible_prompt_tokens")
 	}
 	require.Contains(t, channelMonitorV2PlatformSQL, "g.platform = 'composite'")
 	require.Contains(t, channelMonitorV2PlatformSQL, "a.platform")
 	require.Contains(t, channelMonitorV2HistogramSQL, "ul.actual_cost > 0")
+}
+
+func TestChannelMonitorV2EligibleCacheRollupsAreSummed(t *testing.T) {
+	for _, query := range []string{channelMonitorV2MetricsRollupSQL, channelMonitorV2UserMetricsRollupSQL} {
+		require.Contains(t, query, "SUM(cache_eligible_prompt_tokens)")
+		require.Contains(t, query, "SUM(cache_eligible_read_tokens)")
+	}
+	require.Contains(t, channelMonitorV2UserMetricsRollupSQL, "cache_eligible_prompt_tokens")
 }
 
 func TestChannelMonitorV2RatesUseCoveredWindow(t *testing.T) {
@@ -611,8 +650,8 @@ func TestAttachRecentSampleBucketsKeepsSamplesOutsideSelectedRange(t *testing.T)
 	}}}
 	mock.ExpectQuery("channel_monitor_v2_metrics_rollup").WillReturnRows(sqlmock.NewRows([]string{
 		"bucket_start", "platform", "group_id", "success_requests", "error_requests", "upstream_affected", "upstream_attempts",
-		"input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "ttft_sum_ms", "ttft_count", "duration_sum_ms", "duration_count",
-	}).AddRow(outside, "openai", groupID, int64(8), int64(2), int64(0), int64(0), int64(10), int64(20), int64(0), int64(4), int64(3000), int64(8), int64(4000), int64(8)))
+		"input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "cache_eligible_prompt_tokens", "cache_eligible_read_tokens", "ttft_sum_ms", "ttft_count", "duration_sum_ms", "duration_count",
+	}).AddRow(outside, "openai", groupID, int64(8), int64(2), int64(0), int64(0), int64(10), int64(20), int64(0), int64(4), int64(30), int64(4), int64(3000), int64(8), int64(4000), int64(8)))
 	mock.ExpectQuery("channel_monitor_v2_latency_histograms_rollup").WillReturnRows(sqlmock.NewRows([]string{
 		"bucket_start", "platform", "group_id", "metric", "upper_bound_ms", "sample_count",
 	}).AddRow(outside, "openai", groupID, "ttft", int64(1500), int64(8)))
@@ -654,9 +693,9 @@ func TestAttachRecentSampleBucketsDropsBucketsBelowMinimumSample(t *testing.T) {
 	}}}
 	mock.ExpectQuery("channel_monitor_v2_metrics_rollup").WillReturnRows(sqlmock.NewRows([]string{
 		"bucket_start", "platform", "group_id", "success_requests", "error_requests", "upstream_affected", "upstream_attempts",
-		"input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "ttft_sum_ms", "ttft_count", "duration_sum_ms", "duration_count",
-	}).AddRow(quiet, "openai", groupID, int64(9), int64(1), int64(0), int64(0), int64(1), int64(1), int64(0), int64(0), int64(1000), int64(10), int64(1000), int64(10)).
-		AddRow(enough, "openai", groupID, int64(40), int64(10), int64(0), int64(0), int64(1), int64(1), int64(0), int64(0), int64(1000), int64(50), int64(1000), int64(50)))
+		"input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "cache_eligible_prompt_tokens", "cache_eligible_read_tokens", "ttft_sum_ms", "ttft_count", "duration_sum_ms", "duration_count",
+	}).AddRow(quiet, "openai", groupID, int64(9), int64(1), int64(0), int64(0), int64(1), int64(1), int64(0), int64(0), int64(0), int64(0), int64(1000), int64(10), int64(1000), int64(10)).
+		AddRow(enough, "openai", groupID, int64(40), int64(10), int64(0), int64(0), int64(1), int64(1), int64(0), int64(0), int64(2), int64(0), int64(1000), int64(50), int64(1000), int64(50)))
 	mock.ExpectQuery("channel_monitor_v2_latency_histograms_rollup").WillReturnRows(sqlmock.NewRows([]string{
 		"bucket_start", "platform", "group_id", "metric", "upper_bound_ms", "sample_count",
 	}))
