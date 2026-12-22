@@ -126,6 +126,35 @@ func TestApplyOpenAICompatModelNormalization(t *testing.T) {
 	})
 }
 
+func TestNormalizeOpenAICompatReasoningModelBody(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		body  string
+		model string
+		path  string
+		want  string
+	}{
+		{name: "responses medium", body: `{"model":"gpt-6.3-astra-medium","input":"hi"}`, model: "gpt-6.3-astra-medium", path: "reasoning.effort", want: "medium"},
+		{name: "responses high", body: `{"model":"gpt-6.3-astra-high","input":"hi"}`, model: "gpt-6.3-astra-high", path: "reasoning.effort", want: "high"},
+		{name: "chat xhigh", body: `{"model":"gpt-6.3-astra-xhigh","messages":[{"role":"user","content":"hi"}]}`, model: "gpt-6.3-astra-xhigh", path: "reasoning_effort", want: "xhigh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, changed, err := normalizeOpenAICompatReasoningModelBody([]byte(tc.body), tc.model)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Equal(t, tc.want, gjson.GetBytes(got, tc.path).String())
+		})
+	}
+
+	unchanged, changed, err := normalizeOpenAICompatReasoningModelBody(
+		[]byte(`{"model":"gpt-6.3-astra-high","input":"hi","reasoning":{"effort":"low"}}`),
+		"gpt-6.3-astra-high",
+	)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, "low", gjson.GetBytes(unchanged, "reasoning.effort").String())
+}
+
 func TestForwardAsAnthropic_UsesExactFableMessagesDispatchModel(t *testing.T) {
 	t.Parallel()
 	gin.SetMode(gin.TestMode)

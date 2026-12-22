@@ -142,6 +142,18 @@ func TestForwardResponses_ChatFallbackRecordsSerializedReasoningEffort(t *testin
 	})
 }
 
+func TestForwardResponses_ChatFallbackDerivesReasoningEffortFromModelAlias(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.3-astra-high","input":"hello","stream":false}`)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	upstream := &httpUpstreamRecorder{resp: chatObservationResponse(t, false, "gpt-6.3-astra", false, false, false)}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+
+	_, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), c, forceChatResponsesFallbackAccount(), body, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, "high", gjson.GetBytes(upstream.lastBody, "reasoning_effort").String())
+}
+
 // Scenario: 第三方无推理模型不收到兼容档位。
 func TestForwardResponses_ForceChatCompletionsOmitsNoneReasoningEffort(t *testing.T) {
 	gin.SetMode(gin.TestMode)

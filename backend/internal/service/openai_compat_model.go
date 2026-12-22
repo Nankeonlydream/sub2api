@@ -1,10 +1,13 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func isOpenAIGPT6EffortSuffix(suffix string) bool {
@@ -141,6 +144,31 @@ func openAIReasoningEffortToClaudeOutputEffort(effort string) string {
 	default:
 		return ""
 	}
+}
+
+// normalizeOpenAICompatReasoningModelBody preserves a reasoning choice encoded
+// in the public model alias. The routing layer normalizes gpt-*-high and
+// gpt-*-medium to the base model before dispatch, so without this step the
+// upstream receives no effort field and silently uses its default level.
+// Explicit request fields always win over the model suffix.
+func normalizeOpenAICompatReasoningModelBody(body []byte, model string) ([]byte, bool, error) {
+	model = strings.TrimSpace(model)
+	normalizedModel, derivedEffort, ok := splitOpenAICompatReasoningModel(model)
+	if !ok || normalizedModel == "" || derivedEffort == "" {
+		return body, false, nil
+	}
+	if explicitRequestedReasoningEffortFromBody(body) != "" {
+		return body, false, nil
+	}
+	path := "reasoning_effort"
+	if gjson.GetBytes(body, "reasoning").IsObject() || gjson.GetBytes(body, "input").Exists() {
+		path = "reasoning.effort"
+	}
+	updated, err := sjson.SetBytes(body, path, derivedEffort)
+	if err != nil {
+		return body, false, fmt.Errorf("set reasoning effort from model alias: %w", err)
+	}
+	return updated, true, nil
 }
 
 // 协议转换后按最终上游模型恢复客户端显式指定的 max，旧模型继续使用 xhigh。

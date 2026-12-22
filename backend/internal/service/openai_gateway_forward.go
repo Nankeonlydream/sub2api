@@ -216,6 +216,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return nil, markOpenAIInitialAdmissionError(admissionErr)
 	}
 	account = openAIAccountForModelProtocol(latest, gjson.GetBytes(body, "model").String())
+	if normalizedBody, normalized, normalizeErr := normalizeOpenAICompatReasoningModelBody(body, gjson.GetBytes(body, "model").String()); normalizeErr != nil {
+		return nil, normalizeErr
+	} else if normalized {
+		body = normalizedBody
+	}
 	body = normalizeQwenRequestEffort(account, body, "", "reasoning.effort")
 	if err := CheckUpstreamModeration(ctx, c, account); err != nil {
 		return nil, err

@@ -56,6 +56,26 @@ func TestGPT63PublicPersistentReasoning(t *testing.T) {
 	require.Equal(t, frame, unchanged)
 }
 
+func TestGPT63PersistentResponsesChatFallbackMapsToDisabled(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`)
+
+	got, changed, err := normalizeOpenAIResponsesPersistentForChatFallback(body, "gpt-6.3-astra")
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","effort":"disabled"}}`, string(got))
+
+	unchanged, changed, err := normalizeOpenAIResponsesPersistentForChatFallback(body, "gpt-6.2-astra")
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, body, unchanged)
+
+	withPinnedEffort := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low","experimental":{"persistent":{"deadline":"24h"}}}}`)
+	got, changed, err = normalizeOpenAIResponsesPersistentForChatFallback(withPinnedEffort, "gpt-6.3-astra")
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}`, string(got))
+}
+
 func TestGPT63IdentityEffortSamplingAndNoUltrafast(t *testing.T) {
 	const base = "gpt-6.3-astra"
 	require.Contains(t, openai.DefaultModelIDs(), base)
