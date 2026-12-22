@@ -45,6 +45,9 @@ func WithObservationRequestEffort(ctx context.Context, body []byte) context.Cont
 	if effort := CanonicalRequestedReasoningEffort(body); effort != nil {
 		value = *effort
 	}
+	if value == "" {
+		value = UpstreamEffectiveEffort(body)
+	}
 	return WithObservationEffort(ctx, value)
 }
 

@@ -1192,21 +1192,24 @@ func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel 
 	if reqBody == nil {
 		return "", false
 	}
+	if publicPersistentRequestedFromReqBody(reqBody, requestedModel) {
+		return "persistent", true
+	}
 
 	if effort := latestResponsesInputEffortFromMap(reqBody, recognizedResponsesEffort(requestedModel)); effort != "" {
-		return normalizeOpenAIReasoningEffortForModel(effort, requestedModel), true
+		return observedOpenAIReasoningEffort(effort, requestedModel), true
 	}
 
 	// Primary: reasoning.effort
 	if reasoning, ok := reqBody["reasoning"].(map[string]any); ok {
 		if effort, ok := reasoning["effort"].(string); ok {
-			return normalizeOpenAIReasoningEffortForModel(effort, requestedModel), true
+			return observedOpenAIReasoningEffort(effort, requestedModel), true
 		}
 	}
 
 	// Fallback: some clients may use a flat field.
 	if effort, ok := reqBody["reasoning_effort"].(string); ok {
-		return normalizeOpenAIReasoningEffortForModel(effort, requestedModel), true
+		return observedOpenAIReasoningEffort(effort, requestedModel), true
 	}
 
 	return "", false
@@ -2233,11 +2236,15 @@ func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidate
 		reasoningEffort = view.ReasoningEffortTop
 	}
 	if reasoningEffort != "" {
-		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, model)
+		normalized := observedOpenAIReasoningEffort(reasoningEffort, model)
 		if normalized == "" {
 			return nil
 		}
 		return &normalized
+	}
+	if publicPersistentRequested(view.body, modelCandidates...) {
+		value := "persistent"
+		return &value
 	}
 
 	value := deriveOpenAIReasoningEffortFromModelCandidates(modelCandidates)
@@ -2261,11 +2268,15 @@ func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string
 		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning_effort").String())
 	}
 	if reasoningEffort != "" {
-		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, model)
+		normalized := observedOpenAIReasoningEffort(reasoningEffort, model)
 		if normalized == "" {
 			return nil
 		}
 		return &normalized
+	}
+	if publicPersistentRequested(body, modelCandidates...) {
+		value := "persistent"
+		return &value
 	}
 
 	value := deriveOpenAIReasoningEffortFromModelCandidates(modelCandidates)
@@ -2381,7 +2392,11 @@ func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, r
 		raw = strings.TrimSpace(outputConfigEffort)
 	}
 	if raw != "" {
-		return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
+		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(raw, firstNonEmpty(modelCandidates...)))
+	}
+	if publicPersistentRequested(body, modelCandidates...) {
+		value := "persistent"
+		return &value
 	}
 	for _, model := range modelCandidates {
 		if value := canonicalReasoningEffortFromModelSuffix(model); value != "" {
@@ -2397,7 +2412,11 @@ func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, r
 // later persist "xhigh".
 func CanonicalRequestedReasoningEffort(body []byte, modelCandidates ...string) *string {
 	if raw := explicitRequestedReasoningEffortFromBody(body); raw != "" {
-		return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
+		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(raw, firstNonEmpty(modelCandidates...)))
+	}
+	if publicPersistentRequested(body, modelCandidates...) {
+		value := "persistent"
+		return &value
 	}
 	for _, model := range modelCandidates {
 		if value := canonicalReasoningEffortFromModelSuffix(model); value != "" {
@@ -3311,7 +3330,11 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 		raw = latest
 	}
 	if raw != "" {
-		return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
+		return optionalTrimmedStringPtr(canonicalRequestedOpenAIReasoningEffort(raw, firstNonEmpty(modelCandidates...)))
+	}
+	if publicPersistentRequestedFromReqBody(reqBody, modelCandidates...) {
+		value := "persistent"
+		return &value
 	}
 	return CanonicalRequestedReasoningEffort(nil, modelCandidates...)
 }
@@ -3341,6 +3364,53 @@ func normalizeOpenAIReasoningEffortForModel(raw, model string) string {
 		return "xhigh"
 	}
 	return effort
+}
+
+// observedOpenAIReasoningEffort preserves the GPT-6.3 wire value used by
+// Persistent mode for logs, scheduling, and diagnostics. Request rewriting
+// continues to use normalizeOpenAIReasoningEffortForModel directly.
+func observedOpenAIReasoningEffort(raw, model string) string {
+	if isGPT63PersistentEffort(model, raw) {
+		return "persistent"
+	}
+	return normalizeOpenAIReasoningEffortForModel(raw, model)
+}
+
+func canonicalRequestedOpenAIReasoningEffort(raw, model string) string {
+	if isGPT63PersistentEffort(model, raw) {
+		return "persistent"
+	}
+	return normalizeReasoningEffortMappingSource(raw)
+}
+
+func publicPersistentRequested(body []byte, modelCandidates ...string) bool {
+	if !gjson.GetBytes(body, "reasoning.experimental.persistent").IsObject() {
+		return false
+	}
+	model := firstNonEmpty(modelCandidates...)
+	if model == "" {
+		model = strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	}
+	return openai.GPT63ModelID(model) != ""
+}
+
+func publicPersistentRequestedFromReqBody(reqBody map[string]any, modelCandidates ...string) bool {
+	if reqBody == nil {
+		return false
+	}
+	reasoning, _ := reqBody["reasoning"].(map[string]any)
+	if _, ok := reasoning["experimental"].(map[string]any); !ok {
+		return false
+	}
+	experimental, _ := reasoning["experimental"].(map[string]any)
+	if _, ok := experimental["persistent"].(map[string]any); !ok {
+		return false
+	}
+	model := firstNonEmpty(modelCandidates...)
+	if model == "" {
+		model, _ = reqBody["model"].(string)
+	}
+	return openai.GPT63ModelID(model) != ""
 }
 
 // 新模型默认保留 max。只匹配明确的旧型号及其已知后缀，避免把相似名称误判为旧模型。
