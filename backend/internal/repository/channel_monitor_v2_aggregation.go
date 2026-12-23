@@ -11,9 +11,9 @@ import (
 const channelMonitorV2PlatformSQL = `lower(` + usageLogEffectivePlatformExpr + `)`
 const channelMonitorV2ModelSQL = `COALESCE(NULLIF(TRIM(ul.requested_model), ''), NULLIF(TRIM(ul.model), ''), 'unknown')`
 
-// Cache-rate samples are limited to streaming requests. request_type=0 keeps legacy rows
-// compatible by falling back to the original stream flag.
-const channelMonitorV2StreamCacheFilterUL = "(" + usageLogSuccessFilterUL + " AND (ul.request_type = 2 OR (COALESCE(ul.request_type, 0) = 0 AND ul.stream = TRUE)) AND (NULLIF(ul.session_id, '') IS NOT NULL OR ul.cache_read_tokens > 0 OR ul.cache_creation_tokens > 0))"
+// Only streaming requests with a cache read contribute to either side of the rate.
+// Fall back to the stream flag only for legacy rows without a request type.
+const channelMonitorV2StreamCacheFilterUL = "(" + usageLogSuccessFilterUL + " AND (ul.request_type = 2 OR (COALESCE(ul.request_type, 0) = 0 AND ul.stream = TRUE)) AND ul.cache_read_tokens > 0)"
 
 // Tiered retention balances UI windows against storage:
 //
