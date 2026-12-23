@@ -263,7 +263,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				model = fallback
 			}
 		}
-		normalized, err := normalizeGPT63ResponsesRequest(body, model)
+		// Resolve policy before any transport-specific path can discard Persistent.
+		bodyWithPolicy, _, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, model, body)
+		if policyErr != nil {
+			if IsReasoningEffortPolicyDenied(policyErr) {
+				writeOpenAIReasoningEffortPolicyDeniedResponse(c, policyErr)
+			}
+			return nil, policyErr
+		}
+		normalized, err := normalizeGPT63ResponsesRequest(bodyWithPolicy, model)
 		if err != nil {
 			if StopOpenAICompactSSEKeepaliveCommitted(c) || (c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")) {
 				MarkResponseCommitted(c)

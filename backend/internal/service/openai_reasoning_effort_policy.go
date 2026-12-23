@@ -698,25 +698,32 @@ func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHo
 // Persistent mode ("disabled") once the frame's effective model is resolved
 // (after session-model inheritance or channel/account model_mapping).
 func enforceOpenAIWSGPT63PersistentCeiling(payload []byte, model string, hooks *OpenAIWSIngressHooks) ([]byte, error) {
-	if hooks == nil || strings.TrimSpace(hooks.MaxReasoningEffort) == "" || openai.GPT63ModelID(model) == "" {
-		normalized, err := normalizeGPT63ResponsesRequest(payload, model)
-		if err != nil {
-			return payload, err
-		}
-		return normalized, nil
+	if openai.GPT63ModelID(model) == "" {
+		return payload, nil
 	}
-	capped, changed, err := applyReasoningEffortPolicy(payload, model, hooks.MaxReasoningEffort, nil, hooks.MaxReasoningEffortOverLimit, true)
+	var ceiling, overLimit string
+	if hooks != nil {
+		ceiling, overLimit = hooks.MaxReasoningEffort, hooks.MaxReasoningEffortOverLimit
+	}
+	out, _, err := applyGPT63PersistentPolicy(payload, model, ceiling, overLimit)
 	if err != nil {
 		return payload, err
 	}
-	if !changed {
-		capped = payload
-	}
-	normalized, err := normalizeGPT63ResponsesRequest(capped, model)
+	return normalizeGPT63ResponsesRequest(out, model)
+}
+
+// Retain the Persistent marker until the group's policy has seen it, including
+// when only an account alias identifies the target as GPT-6.3.
+func applyGPT63PersistentPolicy(body []byte, model, ceiling, overLimit string) ([]byte, bool, error) {
+	capped, changed, err := applyReasoningEffortPolicy(body, model, ceiling, nil, overLimit, true)
 	if err != nil {
-		return payload, err
+		return body, false, err
 	}
-	return normalized, nil
+	out, mapped, err := normalizeGPT63PersistentToMax(capped, model)
+	if err != nil {
+		return body, false, err
+	}
+	return out, changed || mapped, nil
 }
 
 // enforceOpenAIGPT63PersistentCeilingFromContext enforces the group's
@@ -736,20 +743,7 @@ func enforceOpenAIGPT63PersistentCeilingFromContext(ctx context.Context, account
 			maxEffort, overLimit = group.MaxReasoningEffort, group.MaxReasoningEffortOverLimit
 		}
 	}
-	if strings.TrimSpace(maxEffort) != "" {
-		capped, changed, err := applyReasoningEffortPolicy(body, upstreamModel, maxEffort, nil, overLimit, true)
-		if err != nil {
-			return body, false, err
-		}
-		body = capped
-		if normalized, normalizedChanged, normalizeErr := normalizeGPT63PersistentToMax(body, upstreamModel); normalizeErr != nil {
-			return body, false, normalizeErr
-		} else if normalizedChanged {
-			return normalized, true, nil
-		}
-		return body, changed, nil
-	}
-	return normalizeGPT63PersistentToMax(body, upstreamModel)
+	return applyGPT63PersistentPolicy(body, upstreamModel, maxEffort, overLimit)
 }
 
 // ApplyOpenAIReasoningEffortPolicy also recognizes explicit ultra model suffixes.

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -287,7 +288,15 @@ func (s *OpenAIGatewayService) prepareOpenAICompactFallbackRetry(
 		return currentBody, "", false
 	}
 	retryBody := ReplaceModelInBody(currentBody, fallbackModel)
-	retryBody, err := normalizeGPT63ResponsesRequest(retryBody, fallbackModel)
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	retryBody, _, err := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, fallbackModel, retryBody)
+	if err != nil {
+		return currentBody, "", false
+	}
+	retryBody, err = normalizeGPT63ResponsesRequest(retryBody, fallbackModel)
 	if err != nil {
 		return currentBody, "", false
 	}

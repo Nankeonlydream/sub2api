@@ -436,3 +436,19 @@ func TestUsageLogApplyResponseModel(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageLogPersistentReasoningEffortMapping(t *testing.T) {
+	requested, forwarded := "persistent", "max"
+	log := &service.UsageLog{
+		Model:                    "gpt-6.3-astra",
+		RequestedReasoningEffort: &requested,
+		ReasoningEffort:          &forwarded,
+	}
+	admin := UsageLogFromServiceAdmin(log)
+	require.Equal(t, &requested, admin.ReasoningEffort)
+	require.Equal(t, &forwarded, admin.UpstreamReasoningEffort)
+	userJSON, err := json.Marshal(UsageLogFromService(log))
+	require.NoError(t, err)
+	require.Contains(t, string(userJSON), `"reasoning_effort":"persistent"`)
+	require.NotContains(t, string(userJSON), "upstream_reasoning_effort")
+}

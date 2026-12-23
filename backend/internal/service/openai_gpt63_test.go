@@ -57,21 +57,21 @@ func TestGPT63PublicPersistentReasoning(t *testing.T) {
 	require.Equal(t, frame, unchanged)
 }
 
-func TestGPT63PersistentResponsesChatFallbackMapsToMax(t *testing.T) {
+func TestGPT63PersistentResponsesMapsToMax(t *testing.T) {
 	body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`)
 
-	got, changed, err := normalizeOpenAIResponsesPersistentForChatFallback(body, "gpt-6.3-astra")
+	got, changed, err := normalizeGPT63PersistentToMax(body, "gpt-6.3-astra")
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","effort":"max"}}`, string(got))
 
-	unchanged, changed, err := normalizeOpenAIResponsesPersistentForChatFallback(body, "gpt-6.2-astra")
+	unchanged, changed, err := normalizeGPT63PersistentToMax(body, "gpt-6.2-astra")
 	require.NoError(t, err)
 	require.False(t, changed)
 	require.Equal(t, body, unchanged)
 
 	withPinnedEffort := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low","experimental":{"persistent":{"deadline":"24h"}}}}`)
-	got, changed, err = normalizeOpenAIResponsesPersistentForChatFallback(withPinnedEffort, "gpt-6.3-astra")
+	got, changed, err = normalizeGPT63PersistentToMax(withPinnedEffort, "gpt-6.3-astra")
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"max"}}`, string(got))
@@ -1125,5 +1125,46 @@ func TestGPT63ReplayPreservesHistory(t *testing.T) {
 		got, changed := cleanGPT63Replay(body)
 		require.False(t, changed, pair)
 		require.Equal(t, body, got)
+	}
+}
+
+func TestGPT63PersistentForwardingWithActiveUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name, effort, update, want string
+		chat                       bool
+	}{
+		{"enter-chat", "low", "disabled", "max", true},
+		{"leave-chat", "disabled", "medium", "medium", true},
+		{"enter-chat-no-pin", "", "disabled", "max", true},
+		{"capped-alias", "disabled", "", "high", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, update := "gpt-6.3-astra", ""
+			account := rawChatCompletionsTestAccount()
+			ctx := context.Background()
+			if tc.chat {
+				update = fmt.Sprintf(`,{"type":"configuration_update","reasoning":{"effort":%q}}`, tc.update)
+			} else {
+				account.Credentials["model_mapping"] = map[string]any{"public": model}
+				account.Extra = map[string]any{"openai_responses_mode": "force_responses"}
+				model = "public"
+				ctx = context.WithValue(ctx, ctxkey.Group, &Group{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, MaxReasoningEffort: "high", MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDowngrade})
+			}
+			body := []byte(fmt.Sprintf(`{"model":%q,"reasoning":{"effort":%q},"input":[{"role":"user","content":"hi"}%s]}`, model, tc.effort, update))
+			capture := &httpUpstreamRecorder{err: errors.New("stop at outbound request")}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: capture}
+			request := adaptiveProtocolTestContext("/v1/responses", body)
+			SetOpenAIClientTransport(request, OpenAIClientTransportHTTP)
+			path := "reasoning.effort"
+			var err error
+			if tc.chat {
+				path = "reasoning_effort"
+				_, err = svc.forwardResponsesViaRawChatCompletions(ctx, request, account, body, time.Now())
+			} else {
+				_, err = svc.Forward(ctx, request, account, body)
+			}
+			require.NotEmpty(t, capture.lastBody, "%v", err)
+			require.Equal(t, tc.want, gjson.GetBytes(capture.lastBody, path).Str)
+		})
 	}
 }

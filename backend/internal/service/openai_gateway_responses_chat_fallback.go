@@ -23,14 +23,6 @@ import (
 
 const OpenAIResponsesToolsUnsupportedReason GatewayFailureReason = "openai_responses_tools_unsupported"
 
-// normalizeOpenAIResponsesPersistentForChatFallback uses the same GPT-6.3
-// Persistent-to-max conversion as native Responses forwarding. The
-// Responses-to-Chat converter only has a field for reasoning.effort, so the
-// experimental object must be removed before conversion.
-func normalizeOpenAIResponsesPersistentForChatFallback(body []byte, upstreamModel string) ([]byte, bool, error) {
-	return normalizeGPT63PersistentToMax(body, upstreamModel)
-}
-
 // Check the request, not the mapped model. A chat-only account can hide the
 // original model's requirements behind an alias. Never inspect tool schemas
 // or strings containing serialized JSON as if they were media parts.
@@ -155,18 +147,20 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletionsWithModel(
 		return nil, policyErr
 	} else if changed {
 		body = cappedBody
-		if responsesReq.Reasoning != nil {
-			responsesReq.Reasoning.Effort = gjson.GetBytes(body, "reasoning.effort").String()
-		}
 	}
-	if normalized, changed, normalizeErr := normalizeOpenAIResponsesPersistentForChatFallback(body, upstreamModel); normalizeErr != nil {
-		return nil, rejectGatewayRequest(c, writeOpenAIResponsesFallbackError, "Failed to normalize Persistent reasoning", normalizeErr)
-	} else if changed {
-		body = normalized
-		if responsesReq.Reasoning == nil {
-			responsesReq.Reasoning = &apicompat.ResponsesReasoning{}
+	// Chat has only one effort field. Use the active turn after group policy
+	// instead of the cached top-level value, including on exit from Persistent.
+	if openai.GPT63ModelID(upstreamModel) != "" {
+		_, effort := latestResponsesInputEffort(body, recognizedResponsesEffort(upstreamModel))
+		if effort == "" {
+			effort = topLevelRequestedReasoningEffort(body)
 		}
-		responsesReq.Reasoning.Effort = gjson.GetBytes(body, "reasoning.effort").String()
+		if effort != "" {
+			if responsesReq.Reasoning == nil {
+				responsesReq.Reasoning = &apicompat.ResponsesReasoning{}
+			}
+			responsesReq.Reasoning.Effort = effort
+		}
 	}
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
 		return nil, rejectGatewayRequest(c, writeOpenAIResponsesFallbackError, err.Error(), err)
