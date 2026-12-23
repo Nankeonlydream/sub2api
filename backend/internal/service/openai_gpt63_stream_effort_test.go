@@ -51,13 +51,24 @@ func TestGPT63CodexStreamEffort(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, capture.requests, 1)
 			require.Equal(t, "/v1/responses", capture.lastReq.URL.Path)
-			require.JSONEq(t, tc.reasoning, gjson.GetBytes(capture.lastBody, "reasoning").Raw)
+			expectedReasoning := tc.reasoning
+			if tc.name == "public" {
+				expectedReasoning = `{"effort":"max"}`
+			} else {
+				expectedReasoning = strings.Replace(expectedReasoning, `"disabled"`, `"max"`, 1)
+			}
+			require.JSONEq(t, expectedReasoning, gjson.GetBytes(capture.lastBody, "reasoning").Raw)
 			expected := strings.ReplaceAll(gjson.GetBytes(body, "input").Raw, space+",", "")
+			expected = strings.ReplaceAll(expected, `"effort":"disabled"`, `"effort":"max"`)
 			require.JSONEq(t, expected, gjson.GetBytes(capture.lastBody, "input").Raw)
-			require.Equal(t, ctxkey.GPT63StreamObservation{Requested: tc.want, Forwarded: tc.want, Echo: "low", ReplayCleaned: true, RequestBytes: int64(len(capture.lastBody)), InputTokens: 1}, request.MustGet(ctxkey.GPT63StreamKey))
+			forwarded := tc.want
+			if forwarded == "persistent" {
+				forwarded = "max"
+			}
+			require.Equal(t, ctxkey.GPT63StreamObservation{Requested: tc.want, Forwarded: forwarded, Echo: "low", ReplayCleaned: true, RequestBytes: int64(len(capture.lastBody)), InputTokens: 1}, request.MustGet(ctxkey.GPT63StreamKey))
 			require.Equal(t, tc.want, *CanonicalRequestedReasoningEffort(body, "gpt-6.3-astra"))
 			require.NotNil(t, result.ReasoningEffort)
-			require.Equal(t, tc.want, *result.ReasoningEffort)
+			require.Equal(t, forwarded, *result.ReasoningEffort)
 			require.Equal(t, "gpt-6.3-astra", result.UpstreamResponseModel)
 		})
 	}

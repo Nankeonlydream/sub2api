@@ -23,50 +23,12 @@ import (
 
 const OpenAIResponsesToolsUnsupportedReason GatewayFailureReason = "openai_responses_tools_unsupported"
 
-// normalizeOpenAIResponsesPersistentForChatFallback lowers the public
-// Responses API Persistent option to the GPT-6.3 wire value understood by the
-// Chat Completions relay. The Responses-to-Chat converter only has a field for
-// reasoning.effort, so an experimental.persistent object would otherwise be
-// silently discarded during conversion.
-//
-// Group ceilings are applied before this helper. A capped request therefore
-// already contains a fixed effort and is left unchanged here. With no ceiling,
-// Persistent is represented as effort=disabled, which is the value Codex uses
-// for the same mode.
+// normalizeOpenAIResponsesPersistentForChatFallback uses the same GPT-6.3
+// Persistent-to-max conversion as native Responses forwarding. The
+// Responses-to-Chat converter only has a field for reasoning.effort, so the
+// experimental object must be removed before conversion.
 func normalizeOpenAIResponsesPersistentForChatFallback(body []byte, upstreamModel string) ([]byte, bool, error) {
-	if openai.GPT63ModelID(upstreamModel) == "" {
-		return body, false, nil
-	}
-	persistent := gjson.GetBytes(body, "reasoning.experimental.persistent")
-	if !persistent.IsObject() {
-		return body, false, nil
-	}
-
-	result := body
-	changed := false
-	effort := gjson.GetBytes(result, "reasoning.effort")
-	if !effort.Exists() || effort.Type != gjson.String || !strings.EqualFold(strings.TrimSpace(effort.String()), "disabled") {
-		updated, err := sjson.SetBytes(result, "reasoning.effort", "disabled")
-		if err != nil {
-			return body, false, err
-		}
-		result = updated
-		changed = true
-	}
-	updated, err := sjson.DeleteBytes(result, "reasoning.experimental.persistent")
-	if err != nil {
-		return body, false, err
-	}
-	result = updated
-	changed = true
-	if len(gjson.GetBytes(result, "reasoning.experimental").Map()) == 0 {
-		updated, err = sjson.DeleteBytes(result, "reasoning.experimental")
-		if err != nil {
-			return body, false, err
-		}
-		result = updated
-	}
-	return result, changed, nil
+	return normalizeGPT63PersistentToMax(body, upstreamModel)
 }
 
 // Check the request, not the mapped model. A chat-only account can hide the

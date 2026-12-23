@@ -57,13 +57,13 @@ func TestGPT63PublicPersistentReasoning(t *testing.T) {
 	require.Equal(t, frame, unchanged)
 }
 
-func TestGPT63PersistentResponsesChatFallbackMapsToDisabled(t *testing.T) {
+func TestGPT63PersistentResponsesChatFallbackMapsToMax(t *testing.T) {
 	body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`)
 
 	got, changed, err := normalizeOpenAIResponsesPersistentForChatFallback(body, "gpt-6.3-astra")
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","effort":"disabled"}}`, string(got))
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","effort":"max"}}`, string(got))
 
 	unchanged, changed, err := normalizeOpenAIResponsesPersistentForChatFallback(body, "gpt-6.2-astra")
 	require.NoError(t, err)
@@ -74,7 +74,7 @@ func TestGPT63PersistentResponsesChatFallbackMapsToDisabled(t *testing.T) {
 	got, changed, err = normalizeOpenAIResponsesPersistentForChatFallback(withPinnedEffort, "gpt-6.3-astra")
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}`, string(got))
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"max"}}`, string(got))
 }
 
 func TestGPT63IdentityEffortSamplingAndNoUltrafast(t *testing.T) {
@@ -376,7 +376,7 @@ func TestGPT63WebSocketResolvedModel(t *testing.T) {
 	body := []byte(`{"type":"response.create","temperature":0.4,"reasoning":{"effort":"disabled"}}`)
 	normalized, err := enforceOpenAIWSGPT63PersistentCeiling(body, dated, nil)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"type":"response.create","reasoning":{"effort":"disabled"}}`, string(normalized))
+	require.JSONEq(t, `{"type":"response.create","reasoning":{"effort":"max"}}`, string(normalized))
 	unchanged, err := enforceOpenAIWSGPT63PersistentCeiling(body, "gpt-4o", nil)
 	require.NoError(t, err)
 	require.Equal(t, body, unchanged)
@@ -413,7 +413,11 @@ func TestGPT63NativeResponsesOutbound(t *testing.T) {
 				var outbound map[string]any
 				require.NoError(t, json.Unmarshal(capture.lastBody, &outbound))
 				require.Equal(t, dated, outbound["model"])
-				require.Equal(t, effort, outbound["reasoning"].(map[string]any)["effort"])
+				wantEffort := effort
+				if wantEffort == "disabled" {
+					wantEffort = "max"
+				}
+				require.Equal(t, wantEffort, outbound["reasoning"].(map[string]any)["effort"])
 				require.Equal(t, []any{"reasoning.encrypted_content"}, outbound["include"])
 				for _, key := range []string{"temperature", "top_p", "logprobs", "top_logprobs"} {
 					require.NotContains(t, outbound, key)
@@ -1029,12 +1033,16 @@ func TestGPT63ReplayOutbound(t *testing.T) {
 		_, _ = svc.Forward(context.Background(), request, rawChatCompletionsTestAccount(), body)
 		require.Equal(t, raw, string(body))
 		got := gjson.ParseBytes(capture.lastBody)
-		require.Equal(t, effort, got.Get("reasoning.effort").Str)
+		wantEffort := effort
+		if wantEffort == "disabled" {
+			wantEffort = "max"
+		}
+		require.Equal(t, wantEffort, got.Get("reasoning.effort").Str)
 		require.Equal(t, "all_turns", got.Get("reasoning.context").Str)
 		require.Equal(t, "opaque", got.Get("input.0.encrypted_content").Str)
 		items := got.Get("input").Array()
 		require.Len(t, items, 2+3*(i+1))
-		require.Equal(t, effort, items[len(items)-1].Get("reasoning.effort").Str)
+		require.Equal(t, wantEffort, items[len(items)-1].Get("reasoning.effort").Str)
 		for j := 0; j <= i; j++ {
 			require.Equal(t, "drawing", items[1+3*j].Get("content.0.text").Str)
 			require.Equal(t, fmt.Sprint("call_", j), items[2+3*j].Get("call_id").Str)

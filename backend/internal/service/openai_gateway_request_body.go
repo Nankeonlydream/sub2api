@@ -1798,11 +1798,96 @@ func normalizeGPT63ResponsesRequest(body []byte, model string) ([]byte, error) {
 	if openai.GPT63ModelID(model) == "" {
 		return body, nil
 	}
+	// Persistent is a client-facing mode.  The relay uses the stable GPT-6.3
+	// wire value max so every upstream account receives the same strength,
+	// regardless of whether a group ceiling is configured.
+	if normalized, _, err := normalizeGPT63PersistentToMax(body, model); err != nil {
+		return body, err
+	} else {
+		body = normalized
+	}
 	if err := validateGPT61RawEffort(body, model); err != nil {
 		return body, err
 	}
 	normalized, _, err := normalizeGPT6ResponsesSampling(body, model)
 	return normalized, err
+}
+
+// normalizeGPT63PersistentToMax converts every GPT-6.3 Persistent wire shape
+// to an explicit max effort.  The original request is captured before this
+// helper runs, so usage records can continue to report requested=persistent
+// while the upstream attempt reports forwarded=max.
+func normalizeGPT63PersistentToMax(body []byte, model string) ([]byte, bool, error) {
+	if len(body) == 0 || openai.GPT63ModelID(model) == "" {
+		return body, false, nil
+	}
+	result := body
+	changed := false
+
+	if gjson.GetBytes(result, "reasoning.experimental.persistent").IsObject() {
+		updated, err := sjson.DeleteBytes(result, "reasoning.experimental.persistent")
+		if err != nil {
+			return body, false, err
+		}
+		result = updated
+		changed = true
+		if len(gjson.GetBytes(result, "reasoning.experimental").Map()) == 0 {
+			updated, err = sjson.DeleteBytes(result, "reasoning.experimental")
+			if err != nil {
+				return body, false, err
+			}
+			result = updated
+		}
+		updated, err = sjson.SetBytes(result, "reasoning.effort", "max")
+		if err != nil {
+			return body, false, err
+		}
+		result = updated
+		changed = true
+	}
+
+	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
+		field := gjson.GetBytes(result, path)
+		if !field.Exists() || field.Type != gjson.String || !strings.EqualFold(strings.TrimSpace(field.String()), "disabled") {
+			continue
+		}
+		updated, err := sjson.SetBytes(result, path, "max")
+		if err != nil {
+			return body, false, err
+		}
+		result = updated
+		changed = true
+	}
+
+	// Codex can carry the active effort in input[] configuration updates.  A
+	// request may contain several updates from the cached prefix, so normalize
+	// each disabled update rather than leaving an older Persistent value in the
+	// outbound payload.
+	input := gjson.GetBytes(result, "input")
+	if input.IsArray() {
+		idx := 0
+		var inputErr error
+		input.ForEach(func(_, item gjson.Result) bool {
+			if item.Get("type").String() != responsesConfigurationUpdate ||
+				!strings.EqualFold(strings.TrimSpace(item.Get("reasoning.effort").String()), "disabled") {
+				idx++
+				return true
+			}
+			updated, err := sjson.SetBytes(result, fmt.Sprintf("input.%d.reasoning.effort", idx), "max")
+			if err != nil {
+				inputErr = err
+				return false
+			}
+			result = updated
+			changed = true
+			idx++
+			return true
+		})
+		if inputErr != nil {
+			return body, false, inputErr
+		}
+	}
+	return result, changed, nil
 }
 
 func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, error) {
@@ -3482,7 +3567,13 @@ func validateGPT61RawEffort(body []byte, model string) error {
 		return nil
 	}
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
-		if err := openai.ValidateGPT61ReasoningEffort(model, gjson.GetBytes(body, path).String()); err != nil {
+		raw := strings.TrimSpace(gjson.GetBytes(body, path).String())
+		// Codex uses disabled as the wire marker for GPT-6.3 Persistent.
+		// It is normalized to max immediately before forwarding.
+		if openai.GPT63ModelID(model) != "" && strings.EqualFold(raw, "disabled") {
+			continue
+		}
+		if err := openai.ValidateGPT61ReasoningEffort(model, raw); err != nil {
 			return err
 		}
 	}
