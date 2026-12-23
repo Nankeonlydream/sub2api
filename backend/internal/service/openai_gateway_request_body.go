@@ -1805,11 +1805,13 @@ func normalizeGPT63ResponsesRequest(body []byte, model string) ([]byte, error) {
 	return normalized, err
 }
 
-// normalizeGPT63PersistentToMax converts every GPT-6.3 Persistent wire shape
-// to an explicit max effort.  The original request is captured before this
+const gpt63PersistentTarget = "xhigh"
+
+// normalizeGPT63PersistentToXHigh converts every GPT-6.3 Persistent wire shape
+// to an explicit xhigh effort.  The original request is captured before this
 // helper runs, so usage records can continue to report requested=persistent
-// while the upstream attempt reports forwarded=max.
-func normalizeGPT63PersistentToMax(body []byte, model string) ([]byte, bool, error) {
+// while the upstream attempt reports forwarded=xhigh.
+func normalizeGPT63PersistentToXHigh(body []byte, model string) ([]byte, bool, error) {
 	if len(body) == 0 || openai.GPT63ModelID(model) == "" {
 		return body, false, nil
 	}
@@ -1832,7 +1834,7 @@ func normalizeGPT63PersistentToMax(body []byte, model string) ([]byte, bool, err
 			}
 			result = updated
 		}
-		updated, err = sjson.SetBytes(result, "reasoning.effort", "max")
+		updated, err = sjson.SetBytes(result, "reasoning.effort", gpt63PersistentTarget)
 		if err != nil {
 			return body, false, err
 		}
@@ -1845,7 +1847,7 @@ func normalizeGPT63PersistentToMax(body []byte, model string) ([]byte, bool, err
 		if !field.Exists() || field.Type != gjson.String || !strings.EqualFold(strings.TrimSpace(field.String()), "disabled") {
 			continue
 		}
-		updated, err := sjson.SetBytes(result, path, "max")
+		updated, err := sjson.SetBytes(result, path, gpt63PersistentTarget)
 		if err != nil {
 			return body, false, err
 		}
@@ -1867,7 +1869,7 @@ func normalizeGPT63PersistentToMax(body []byte, model string) ([]byte, bool, err
 				idx++
 				return true
 			}
-			updated, err := sjson.SetBytes(result, fmt.Sprintf("input.%d.reasoning.effort", idx), "max")
+			updated, err := sjson.SetBytes(result, fmt.Sprintf("input.%d.reasoning.effort", idx), gpt63PersistentTarget)
 			if err != nil {
 				inputErr = err
 				return false

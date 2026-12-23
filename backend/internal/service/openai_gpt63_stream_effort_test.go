@@ -53,17 +53,17 @@ func TestGPT63CodexStreamEffort(t *testing.T) {
 			require.Equal(t, "/v1/responses", capture.lastReq.URL.Path)
 			expectedReasoning := tc.reasoning
 			if tc.name == "public" {
-				expectedReasoning = `{"effort":"max"}`
+				expectedReasoning = `{"effort":"xhigh"}`
 			} else {
-				expectedReasoning = strings.Replace(expectedReasoning, `"disabled"`, `"max"`, 1)
+				expectedReasoning = strings.Replace(expectedReasoning, `"disabled"`, `"xhigh"`, 1)
 			}
 			require.JSONEq(t, expectedReasoning, gjson.GetBytes(capture.lastBody, "reasoning").Raw)
 			expected := strings.ReplaceAll(gjson.GetBytes(body, "input").Raw, space+",", "")
-			expected = strings.ReplaceAll(expected, `"effort":"disabled"`, `"effort":"max"`)
+			expected = strings.ReplaceAll(expected, `"effort":"disabled"`, `"effort":"xhigh"`)
 			require.JSONEq(t, expected, gjson.GetBytes(capture.lastBody, "input").Raw)
 			forwarded := tc.want
 			if forwarded == "persistent" {
-				forwarded = "max"
+				forwarded = "xhigh"
 			}
 			require.Equal(t, ctxkey.GPT63StreamObservation{Requested: tc.want, Forwarded: forwarded, Echo: "low", ReplayCleaned: true, RequestBytes: int64(len(capture.lastBody)), InputTokens: 1}, request.MustGet(ctxkey.GPT63StreamKey))
 			require.Equal(t, tc.want, *CanonicalRequestedReasoningEffort(body, "gpt-6.3-astra"))

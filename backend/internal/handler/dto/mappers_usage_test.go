@@ -438,7 +438,7 @@ func TestUsageLogApplyResponseModel(t *testing.T) {
 }
 
 func TestUsageLogPersistentReasoningEffortMapping(t *testing.T) {
-	requested, forwarded := "persistent", "max"
+	requested, forwarded := "persistent", "xhigh"
 	log := &service.UsageLog{
 		Model:                    "gpt-6.3-astra",
 		RequestedReasoningEffort: &requested,

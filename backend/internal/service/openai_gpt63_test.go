@@ -57,24 +57,47 @@ func TestGPT63PublicPersistentReasoning(t *testing.T) {
 	require.Equal(t, frame, unchanged)
 }
 
-func TestGPT63PersistentResponsesMapsToMax(t *testing.T) {
+func TestGPT63PersistentResponsesMapsToXHigh(t *testing.T) {
 	body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`)
 
-	got, changed, err := normalizeGPT63PersistentToMax(body, "gpt-6.3-astra")
+	got, changed, err := normalizeGPT63PersistentToXHigh(body, "gpt-6.3-astra")
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","effort":"max"}}`, string(got))
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","effort":"xhigh"}}`, string(got))
 
-	unchanged, changed, err := normalizeGPT63PersistentToMax(body, "gpt-6.2-astra")
+	unchanged, changed, err := normalizeGPT63PersistentToXHigh(body, "gpt-6.2-astra")
 	require.NoError(t, err)
 	require.False(t, changed)
 	require.Equal(t, body, unchanged)
 
 	withPinnedEffort := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low","experimental":{"persistent":{"deadline":"24h"}}}}`)
-	got, changed, err = normalizeGPT63PersistentToMax(withPinnedEffort, "gpt-6.3-astra")
+	got, changed, err = normalizeGPT63PersistentToXHigh(withPinnedEffort, "gpt-6.3-astra")
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"max"}}`, string(got))
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"xhigh"}}`, string(got))
+}
+
+func TestGPT63PersistentTargetRespectsGroupCeiling(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	for _, tc := range []struct{ ceiling, want string }{
+		{"", "xhigh"}, {"high", "high"}, {"xhigh", "xhigh"}, {"max", "xhigh"}, {"ultra", "xhigh"},
+	} {
+		t.Run("ceiling="+tc.ceiling, func(t *testing.T) {
+			for _, body := range []string{
+				`{"reasoning":{"experimental":{"persistent":{}}}}`,
+				`{"reasoning":{"effort":"disabled"}}`,
+				`{"reasoning_effort":"disabled"}`,
+				`{"output_config":{"effort":"disabled"}}`,
+				`{"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`,
+			} {
+				out, changed, err := applyGPT63PersistentPolicy([]byte(body), model, tc.ceiling, ReasoningEffortOverLimitDowngrade)
+				require.NoError(t, err)
+				require.True(t, changed)
+				want := strings.ReplaceAll(body, `"experimental":{"persistent":{}}`, `"effort":"disabled"`)
+				require.JSONEq(t, strings.ReplaceAll(want, "disabled", tc.want), string(out))
+			}
+		})
+	}
 }
 
 func TestGPT63IdentityEffortSamplingAndNoUltrafast(t *testing.T) {
@@ -155,7 +178,7 @@ func TestGPT63IdentityEffortSamplingAndNoUltrafast(t *testing.T) {
 	downgradedPersistent, changed, err := ApplyOpenAIReasoningEffortPolicy(persistentBody, "max", nil, ReasoningEffortOverLimitDowngrade)
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"max"}}`, string(downgradedPersistent))
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"effort":"xhigh"}}`, string(downgradedPersistent))
 
 	_, _, err = ApplyOpenAIReasoningEffortPolicy(persistentBody, "high", nil, ReasoningEffortOverLimitDeny)
 	require.Error(t, err)
@@ -376,7 +399,7 @@ func TestGPT63WebSocketResolvedModel(t *testing.T) {
 	body := []byte(`{"type":"response.create","temperature":0.4,"reasoning":{"effort":"disabled"}}`)
 	normalized, err := enforceOpenAIWSGPT63PersistentCeiling(body, dated, nil)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"type":"response.create","reasoning":{"effort":"max"}}`, string(normalized))
+	require.JSONEq(t, `{"type":"response.create","reasoning":{"effort":"xhigh"}}`, string(normalized))
 	unchanged, err := enforceOpenAIWSGPT63PersistentCeiling(body, "gpt-4o", nil)
 	require.NoError(t, err)
 	require.Equal(t, body, unchanged)
@@ -415,7 +438,7 @@ func TestGPT63NativeResponsesOutbound(t *testing.T) {
 				require.Equal(t, dated, outbound["model"])
 				wantEffort := effort
 				if wantEffort == "disabled" {
-					wantEffort = "max"
+					wantEffort = "xhigh"
 				}
 				require.Equal(t, wantEffort, outbound["reasoning"].(map[string]any)["effort"])
 				require.Equal(t, []any{"reasoning.encrypted_content"}, outbound["include"])
@@ -1035,7 +1058,7 @@ func TestGPT63ReplayOutbound(t *testing.T) {
 		got := gjson.ParseBytes(capture.lastBody)
 		wantEffort := effort
 		if wantEffort == "disabled" {
-			wantEffort = "max"
+			wantEffort = "xhigh"
 		}
 		require.Equal(t, wantEffort, got.Get("reasoning.effort").Str)
 		require.Equal(t, "all_turns", got.Get("reasoning.context").Str)
@@ -1133,9 +1156,9 @@ func TestGPT63PersistentForwardingWithActiveUpdate(t *testing.T) {
 		name, effort, update, want string
 		chat                       bool
 	}{
-		{"enter-chat", "low", "disabled", "max", true},
+		{"enter-chat", "low", "disabled", "xhigh", true},
 		{"leave-chat", "disabled", "medium", "medium", true},
-		{"enter-chat-no-pin", "", "disabled", "max", true},
+		{"enter-chat-no-pin", "", "disabled", "xhigh", true},
 		{"capped-alias", "disabled", "", "high", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

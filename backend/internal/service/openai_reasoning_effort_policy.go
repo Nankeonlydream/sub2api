@@ -575,6 +575,12 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 	deny := hasMax && NormalizeMaxReasoningEffortOverLimit(overLimit) == ReasoningEffortOverLimitDeny
 	canonicalMax := NormalizeMaxReasoningEffort(maxEffort)
 
+	// A permissive group ceiling must never raise Persistent above its target.
+	persistentEffort := gpt63PersistentTarget
+	if targetRank, _ := reasoningEffortRank(gpt63PersistentTarget); hasMax && maxRank < targetRank {
+		persistentEffort = canonicalMax
+	}
+
 	evaluateEffort := func(original string) (string, bool, error) {
 		effective := original
 		if !gpt63PersistentOnly {
@@ -593,7 +599,7 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 				if deny {
 					return "", false, &ReasoningEffortOverLimitError{Requested: "disabled", Max: canonicalMax}
 				}
-				effective = canonicalMax
+				effective = persistentEffort
 			}
 		} else if !gpt63PersistentOnly {
 			if currentRank, recognized := reasoningEffortRank(effective); recognized {
@@ -653,7 +659,7 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 				return body, false, err
 			}
 		}
-		result, err = sjson.SetBytes(updated, "reasoning.effort", canonicalMax)
+		result, err = sjson.SetBytes(updated, "reasoning.effort", persistentEffort)
 		if err != nil {
 			return body, false, err
 		}
@@ -719,7 +725,7 @@ func applyGPT63PersistentPolicy(body []byte, model, ceiling, overLimit string) (
 	if err != nil {
 		return body, false, err
 	}
-	out, mapped, err := normalizeGPT63PersistentToMax(capped, model)
+	out, mapped, err := normalizeGPT63PersistentToXHigh(capped, model)
 	if err != nil {
 		return body, false, err
 	}
